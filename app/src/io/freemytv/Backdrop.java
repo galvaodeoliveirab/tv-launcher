@@ -25,7 +25,7 @@ import android.graphics.Shader;
 final class Backdrop {
     /** The UI's size against 1920×1080 (at most 1): nothing is built bigger than the screen can show. */
     private static final float UI_SCALE = uiScale();
-    static final int W = ui(1920), H = ui(1080), FW = 192, FH = 108, GW = 480, GH = 270;
+    static final int W = ui(1920), H = ui(1080), FW = 192, FH = 108, GW = 240, GH = 135;
     /** The card at its focused size (1.05×) and the narrow one (from the poster). */
     static final int WIDE_W = ui(1092), WIDE_H = ui(464), TALL_W = ui(336), TALL_H = ui(464);
 

@@ -31,6 +31,11 @@ final class Shadows {
             c.drawRoundRect(shape, r, r, paint);
             return;
         }
+        drawCached(c, shape, r, blur, paint);
+    }
+
+    /** Always uses the 9-slice alpha mask cache: ideal for fixed-radius shapes (cards, shelf tiles, dock) on any Android version. */
+    void drawCached(Canvas c, RectF shape, float r, float blur, Paint paint) {
         int radius = Math.max(0, Math.round(r)), b = Math.max(1, Math.round(blur));
         int m = (int) Math.ceil(b * 1.8f) + 1;        // how far the blur spreads outside the shape
         int corner = radius + 2 * m;                  // the slice that holds the curve and the blur on both sides of it

@@ -52,6 +52,7 @@ final class Recs {
         String kind;            // "movie" or "tv"
         String title, backdrop, poster, meta = "", app, pkg;   // poster: the portrait image of the narrow cards
         String rating;          // personal: "IMDb 7,8" or "TMDB 7,4", or null; drawn beside the title
+        String overview, year;  // experiment: synopsis & release year for the quick details + trailer sheet
 
         /** The details line with the rating first, for places that show no rating beside the title. */
         String metaWithRating() {
@@ -75,8 +76,8 @@ final class Recs {
     /** Personal: the Rentals tab's kind (new movies to rent or buy in the region). */
     static final String RENT = "rent";
 
-    /** The backdrops: on a 720p UI, TMDB's 1280-wide copy shows the same and is lighter to download and decode. */
-    private static final String IMAGES = "https://image.tmdb.org/t/p/" + (Backdrop.W <= 1280 ? "w1280" : "original");
+    /** The backdrops: w1280 is already wider than WIDE_W (1092) and cuts decode RAM & download size dramatically. */
+    private static final String IMAGES = "https://image.tmdb.org/t/p/w1280";
     private static final String POSTERS = "https://image.tmdb.org/t/p/w500";
     /** TMDB's Animation genre (movies and shows: cartoons and anime), left out with hide_animation=true. */
     private static final int ANIMATION = 16;
@@ -828,6 +829,10 @@ final class Recs {
         JSONObject o = get("/" + p.kind + "/" + p.id
                 + "?language=" + lang() + "&append_to_response=watch/providers,images,external_ids&include_image_language=null," + Ui.language.replaceAll("-.*", "") + ",en");
         p.title = title(p, o);
+        String ov = o.optString("overview", "").trim();
+        if (!ov.isEmpty() && !"null".equals(ov)) p.overview = ov;
+        String rd = o.optString(p.kind.equals("movie") ? "release_date" : "first_air_date", "");
+        if (rd.length() >= 4) p.year = rd.substring(0, 4);
         String poster = o.optString("poster_path", "");
         if (!poster.isEmpty() && !"null".equals(poster)) p.poster = poster;
         String best = bestBackdrop(o.optJSONObject("images"));
@@ -1440,14 +1445,30 @@ final class Recs {
         }
     }
 
+    /** On-demand synopsis fetch for cached titles that predate overview storage. */
+    void fetchOverview(Pick p, Runnable onDone) {
+        if (p == null || p.id <= 0 || p.kind == null) return;
+        ahead.execute(() -> {
+            try {
+                JSONObject o = get("/" + p.kind + "/" + p.id + "?language=" + lang());
+                String ov = o.optString("overview", "").trim();
+                if (!ov.isEmpty() && !"null".equals(ov)) p.overview = ov;
+                String rd = o.optString(p.kind.equals("movie") ? "release_date" : "first_air_date", "");
+                if (rd.length() >= 4) p.year = rd.substring(0, 4);
+                save();
+            } catch (Exception ignored) {
+            }
+            if (onDone != null) main.post(onDone);
+        });
+    }
+
     /**
-     * Personal: cards kept built (about 4 MB each): the tab's pages and the next one, plus the 3 the home screen keeps of
-     * each other tab. Fewer made them build again and again, evicting each other.
+     * Personal: cards kept built: bounded to 18 so RAM stays lean on 2 GB TVs while keeping the current tab + others ready.
      */
     private int keep() {
         int most = 1;
         for (int n : pages.values()) most = Math.max(most, n);
-        return Math.max(Prefs.cards() + 7, Prefs.cards() * (most + 1) + 3 * 3 + 4);
+        return Math.min(18, Math.max(Prefs.cards() + 6, Prefs.cards() * (most + 1) + 6));
     }
 
     /** The poster at the narrow card's size, or null (not downloaded yet or unreadable). */
@@ -1514,6 +1535,7 @@ final class Recs {
                 a.put(new JSONObject().put("id", p.id).put("kind", p.kind).put("title", p.title).put("backdrop", p.backdrop)
                         .put("poster", p.poster == null ? "" : p.poster).put("link", p.link == null ? "" : p.link)
                         .put("meta", p.meta).put("rating", p.rating == null ? "" : p.rating).put("app", p.app == null ? "" : p.app).put("pkg", p.pkg == null ? "" : p.pkg)
+                        .put("overview", p.overview == null ? "" : p.overview).put("year", p.year == null ? "" : p.year)
                         .put("detailed", p.detailed).put("rental", p.rental));
             }
             SharedPreferences.Editor e = cache.edit().putString("picks", a.toString()).putInt("period", period).putLong("listAt", listAt)
@@ -1553,6 +1575,8 @@ final class Recs {
             p.link = o.optString("link").isEmpty() ? null : o.optString("link");
             p.meta = o.optString("meta");
             p.rating = o.optString("rating").isEmpty() ? null : o.optString("rating");
+            p.overview = o.optString("overview").isEmpty() ? null : o.optString("overview");
+            p.year = o.optString("year").isEmpty() ? null : o.optString("year");
             p.app = o.optString("app").isEmpty() ? null : o.optString("app");
             p.pkg = o.optString("pkg").isEmpty() ? null : o.optString("pkg");
             p.detailed = o.optBoolean("detailed");
