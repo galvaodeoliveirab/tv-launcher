@@ -327,12 +327,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static final long BURST_MS = 1500;
     private int w, h;
     private float k = 1;
-    private String clockText = "", topClockText = "", dateText = "", weatherLine = "", dateCaption = "";
+    private String clockText = "", topClockText = "", dateText = "", weatherLine = "";
     private int greetingHour = 12;
     private static final SimpleDateFormat GREETING_HOUR = new SimpleDateFormat("H", Locale.ROOT);
     static { GREETING_HOUR.setTimeZone(TimeZone.getTimeZone("America/Sao_Paulo")); }
-    private static final float L_CAPTION_BASE = 52;
-    private Paint lCaption;
+    private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
     private HomeData.Weather captionWeather;
     private int captionPrefs = -1;
     private String captionLanguage = "", weatherCaption = "";
@@ -794,8 +793,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         lCardMeta = Ui.text(Ui.medium, 25 * k, L_DIM);
         lBadge = Ui.numbers(Ui.semibold, 21 * k, L_INK);
         lTopMeta = Ui.text(Ui.medium, 26 * k, L_DIM);
-        lCaption = Ui.text(Ui.semibold, 21 * k, L_DIM);
-        lCaption.setLetterSpacing(0.07f);
         lQuote = Ui.numbers(Ui.regular, 21 * k, L_FAINT);
         lTip = Ui.text(Ui.semibold, 25 * k, L_INK);
         lTip.setTextAlign(Paint.Align.CENTER);
@@ -1022,7 +1019,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         clockText = Ui.clock(now);
         topClockText = TOP_CLOCK.format(now);
         dateText = Ui.date(now);
-        dateCaption = dateText.toUpperCase(Locale.getDefault());
         greetingHour = Integer.parseInt(GREETING_HOUR.format(now));
         if (heroLayer != null) heroLayer.invalidate();   // the date and the greeting, once a minute
         return true;
@@ -1266,7 +1262,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         lCardTitle.setColor(tone(L_INK, WHITE));
         lCardMeta.setColor(tone(L_DIM, 0xFF98989D));
         lTopMeta.setColor(tone(L_DIM, 0xFF98989D));
-        if (lCaption != null) lCaption.setColor(tone(L_DIM, 0xFF98989D));
         lQuote.setColor(tone(L_FAINT, 0xB8FFFFFF));
         lTip.setColor(tone(L_INK, WHITE));
         lDate.setColor(tone(L_DIM, 0xFF98989D));
@@ -4384,10 +4379,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (HomeData.coinCount() > 0 || playingTab != null) drawQuotes(c);
             return;
         }
-        // Personal (Apple's "Today" header): the date in small capitals over a greeting for the time of day, mirrored on
-        // the right by the weather over the clock (drawLightButtons).
+        // Personal: a greeting for the time of day; the date and the weather are on the right, beside the clock.
         String hello = picksMode() ? greeting() : Ui.tr("Continue Watching");
-        if (!dateCaption.isEmpty()) c.drawText(dateCaption, MARGIN * k - Ui.leftBearing(lCaption, dateCaption), L_CAPTION_BASE * k, lCaption);
         c.drawText(hello, MARGIN * k - Ui.leftBearing(lTitle, hello), L_TITLE_BASE * k, lTitle);
         titleRight = MARGIN * k + lTitle.measureText(hello);
         if (!picksMode()) {
@@ -4603,22 +4596,40 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (showClock) c.drawText(topClockText, clockLeft, L_TITLE_BASE * k, lTopClock);
         float metaLeft = clockLeft;
         if (showClock) {
+            // Personal: the date over the weather, a small stack right-aligned against the clock (as complications sit
+            // beside the time on a watch face), spanning the digits' height, with a hairline between them.
             HomeData.Weather wx = data.weather;
-            if (Prefs.weather() && !Double.isNaN(wx.temp)) {
-                if (wx != captionWeather || Prefs.version != captionPrefs || !Ui.language.equals(captionLanguage)) {
-                    captionWeather = wx;
-                    captionPrefs = Prefs.version;
-                    captionLanguage = Ui.language;
-                    weatherCaption = (HomeData.condition(wx.code, wx.isDay) + "  ·  " + HomeData.degrees(wx.temp)).toUpperCase(Locale.getDefault());
-                }
-                float right = CONTENT_R * k, base = L_CAPTION_BASE * k;
-                float tw = lCaption.measureText(weatherCaption);
-                c.drawText(weatherCaption, right - tw, base, lCaption);
-                float iconSize = 26 * k;
+            boolean weather = Prefs.weather() && !Double.isNaN(wx.temp);
+            if (weather && (wx != captionWeather || Prefs.version != captionPrefs || !Ui.language.equals(captionLanguage))) {
+                captionWeather = wx;
+                captionPrefs = Prefs.version;
+                captionLanguage = Ui.language;
+                weatherCaption = HomeData.condition(wx.code, wx.isDay) + "  " + HomeData.degrees(wx.temp);
+            }
+            float capTop = L_TITLE_BASE * k - 2 * Ui.halfCap(lTopClock);
+            float right = clockLeft - 22 * k;
+            line.setColor(tone(0x26000000, 0x33FFFFFF));
+            line.setStrokeWidth(1.5f * k);
+            c.drawLine(right, capTop - 2 * k, right, L_TITLE_BASE * k + 2 * k, line);
+            right -= 22 * k;
+            float top = capTop + 2 * Ui.halfCap(lTopMeta), bottom = L_TITLE_BASE * k, stackLeft = right;
+            if (!dateText.isEmpty()) {
+                lTopMeta.setColor(tone(L_INK, WHITE));
+                float dw = lTopMeta.measureText(dateText);
+                c.drawText(dateText, right - dw, weather ? top : (top + bottom) / 2, lTopMeta);
+                stackLeft = Math.min(stackLeft, right - dw);
+                lTopMeta.setColor(tone(L_DIM, 0xFF98989D));
+            }
+            if (weather) {
+                float tw = lTopMeta.measureText(weatherCaption);
+                c.drawText(weatherCaption, right - tw, bottom, lTopMeta);
+                float iconSize = 28 * k;
                 String sym = Symbols.weather(wx.code, wx.isDay);
                 float sw = Symbols.width(getContext(), sym, iconSize);
-                Symbols.draw(getContext(), c, sym, right - tw - 10 * k - sw / 2, base - Ui.halfCap(lCaption), iconSize, lCaption.getColor());
+                Symbols.draw(getContext(), c, sym, right - tw - 10 * k - sw / 2, bottom - Ui.halfCap(lTopMeta), iconSize, lTopMeta.getColor());
+                stackLeft = Math.min(stackLeft, right - tw - 10 * k - sw);
             }
+            metaLeft = stackLeft;   // the sleep timer's line goes left of the stack
         }
         for (int i = 0; i < lightButtons.size(); i++) {
             HomeApps.Item it = lightButtons.get(i);
