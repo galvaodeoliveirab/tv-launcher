@@ -277,6 +277,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private Hero hero, heroFrom;
     private long heroFadeAt, bgFadeAt;
     private int glassStep;
+    // Personal (tvOS focus): a band of light crosses the focused card or app once, just after the focus lands on it.
+    private static final long GLARE_DELAY = 60, GLARE_MS = 400;   // done before the background starts to swap (BG_FOLLOW_MS)
+    private int glareCard = -1, glareTile = -1;
+    private long glareCardAt, glareTileAt;
+    private LinearGradient glareShader;
+    private final Matrix glareMatrix = new Matrix();
+    private final Paint glarePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Spring heroFocus = new Spring(0.28f, 0.85f, 0);
     private final RectF heroButton = new RectF();
     private Backdrop bgFrom, bgTo;     // null = gradient (no photo)
@@ -778,7 +785,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         clockPaint.setLetterSpacing(-0.01f);
         for (Paint p : new Paint[] {labelPaint, titlePaint, metaPaint, clockPaint}) p.setShadowLayer(22 * k, 0, 2 * k, 0x59000000);
         lTitle = Ui.text(Ui.displaySemibold, 76 * k, L_INK);
-        lTitle.setLetterSpacing(0.004f);
+        lTitle.setLetterSpacing(-0.008f);   // personal: tighter, as large display titles are on tvOS
         lTab = Ui.text(Ui.medium, 30 * k, L_DIM);
         lTabOn = Ui.text(Ui.semibold, 30 * k, L_INK);
         lCardTitle = Ui.text(Ui.semibold, 31 * k, L_INK);
@@ -898,6 +905,18 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         // not 60: it shows a soft blur of the photo, so the steps don't show, and its shader was most of the GPU's time
         // on the picks (TCL Mali-G52, browsing quickly: 7% of the frames late, 0.5% like this). The background
         // itself still fades on every frame; the fade's last frame always redraws the glass.
+        int cardTarget = zone == Z_CARDS && picksMode() ? cardIndex : -1, tileTarget = zone == Z_SHELF ? shelfIndex : -1;
+        if (cardTarget != glareCard) {
+            glareCard = cardTarget;
+            glareCardAt = cardTarget >= 0 ? up : 0;
+        }
+        if (tileTarget != glareTile) {
+            glareTile = tileTarget;
+            glareTileAt = tileTarget >= 0 ? up : 0;
+        }
+        boolean cardGlare = glaring(glareCardAt, up), tileGlare = glaring(glareTileAt, up);
+        heroMoving |= cardGlare;
+        tilesMoving |= tileGlare;
         boolean glassFrame = bgFading && (bgFadeAt == 0 || glassStep++ % 3 == 0);
         if (!bgFading) glassStep = 0;
         if (tilesMoving || tilesDirty) tiles.invalidate();
@@ -934,6 +953,41 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         lastNanos = 0;
         Choreographer.getInstance().removeFrameCallback(this);
         Choreographer.getInstance().postFrameCallback(this);
+    }
+
+    private static boolean glaring(long at, long up) {
+        return at != 0 && up - at < GLARE_DELAY + GLARE_MS + 20;
+    }
+
+    /**
+     * The tvOS focus highlight: a soft diagonal band of light that crosses `r` once (left to right), fading in and out,
+     * clipped to its rounded corners. One gradient made once; nothing allocated per frame.
+     */
+    private void drawGlare(Canvas c, RectF r, float radius, long at, float strength) {
+        if (at == 0) return;
+        float t = (SystemClock.uptimeMillis() - at - GLARE_DELAY) / (float) GLARE_MS;
+        if (t <= 0 || t >= 1) return;
+        float e = t * t * (3 - 2 * t);
+        if (glareShader == null) {
+            glareShader = new LinearGradient(-1, 0, 1, 0, new int[] {0x00FFFFFF, 0x00FFFFFF, 0xFFFFFFFF, 0x00FFFFFF, 0x00FFFFFF},
+                    new float[] {0, 0.3f, 0.5f, 0.7f, 1}, Shader.TileMode.CLAMP);
+        }
+        float band = Math.max(r.width(), r.height()) * 0.3f;
+        float x = r.left - band + e * (r.width() + 2 * band);
+        glareMatrix.setScale(band, band);
+        glareMatrix.postRotate(18);
+        glareMatrix.postTranslate(x, r.centerY());
+        glareShader.setLocalMatrix(glareMatrix);
+        glarePaint.setShader(glareShader);
+        glarePaint.setAlpha(Math.round(255 * strength * (float) Math.sin(Math.PI * t)));
+        // Only the strip the light crosses is filled: on this GPU every blended pixel counts (the whole wide card cost
+        // 3% more late frames while browsing quickly). Its visible part is 0.4 band either side, plus the 18° slant.
+        float half = 0.4f * band + r.height() * 0.17f;
+        c.save();
+        c.clipRect(x - half, r.top, x + half, r.bottom);
+        c.drawRoundRect(r, radius, radius, glarePaint);
+        c.restore();
+        glarePaint.setShader(null);
     }
 
     private static boolean step(Spring[] springs, float dt) {
@@ -1785,6 +1839,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         } else {
             if (it.tile != null) roundImage(c, it.tile, it.tileShader, cell, r);
         }
+        if (i == glareTile) drawGlare(c, cell, r, glareTileAt, 0.3f);
     }
 
     /**
@@ -4381,6 +4436,31 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         // Text tabs (the selected one in bold, in the main text color); with focus on the tabs, the selected one gets
         // the white pill with a shadow and grows a little (the tvOS focus).
         float focus = Ui.clamp(topFocus[tab].value);
+        // Personal (tvOS 26 tab bar): the tabs sit in one frosted capsule (a plain translucent fill with a hairline and a
+        // cached shadow: no glass shader here, this layer is redrawn on every move along the cards), and the selected
+        // tab always has its own pill, which turns white with focus. The text stays on the margin; the capsule hangs out.
+        if (TABS > 0 && topRects[0].width() > 0) {
+            float pad = 6 * k;
+            tmp.set(topRects[0].left - pad, topRects[0].top - pad, topRects[TABS - 1].right + pad, topRects[0].bottom + pad);
+            float rr = tmp.height() / 2;
+            tmp.offset(0, 4 * k);
+            shadowDeep.setColor(Ui.alpha(0xFF000000, tone(0.06f, 0.22f)));
+            shadows.drawCached(c, tmp, rr, DEEP_BLUR * k, shadowDeep);
+            tmp.offset(0, -4 * k);
+            fill.setShader(null);
+            fill.setColor(tone(0x8CFFFFFF, 0x2EFFFFFF));
+            c.drawRoundRect(tmp, rr, rr, fill);
+            rim.setShader(null);
+            rim.setColor(tone(0x14000000, 0x29FFFFFF));
+            rim.setStrokeWidth(1.5f * k);
+            tmp.inset(0.75f * k, 0.75f * k);
+            c.drawRoundRect(tmp, rr, rr, rim);
+            rim.setStrokeWidth(2.5f * k);
+            RectF r = topRects[tab];
+            float pr = r.height() / 2;
+            fill.setColor(Ui.alpha(tone(0x14000000, 0x29FFFFFF), 1 - focus));
+            if (focus < 0.99f) c.drawRoundRect(r, pr, pr, fill);
+        }
         for (int i = 0; i < TABS; i++) {
             RectF r = topRects[i];
             if (i == tab && focus > 0.01f) {
@@ -4505,25 +4585,32 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             rim.setAlpha(255);
             c.restore();
         }
+        if (i == glareCard) drawGlare(c, cell, r, glareCardAt, tone(0.34f, 0.24f));
         // The cards peeking in at the sides show only their image: their text would start off screen.
         if (p == null || base.left < 0 || base.left > (CONTENT_R - 100) * k) return;
         // Personal: rating pill beside the title when the whole title fits with it; else first on the details line.
         float titleW = lCardTitle.measureText(p.title == null ? "" : p.title);
-        String badgeText = p.rating == null ? null : "\u2605 " + p.rating;
-        float badgePadX = 12 * k, badgeH = 30 * k;
+        String badgeText = p.rating;   // personal (Apple look): a plain outlined label, no star, no colour
+        float badgePadX = 11 * k, badgeH = 30 * k;
         float badgeW = badgeText == null ? 0 : lBadge.measureText(badgeText) + 2 * badgePadX;
         boolean beside = badgeText != null && titleW + 16 * k + badgeW <= bw;
         fitPaint.set(lCardTitle);
         c.drawText(TextUtils.ellipsize(p.title, fitPaint, bw, TextUtils.TruncateAt.END).toString(), base.left, base.bottom + 46 * k, lCardTitle);
         if (beside) {
-            boolean isImdb = p.rating.startsWith("IMDb");
             float bx = base.left + titleW + 16 * k;
             float bcy = base.bottom + 46 * k - Ui.halfCap(lCardTitle);
             tmp.set(bx, bcy - badgeH / 2, bx + badgeW, bcy + badgeH / 2);
+            float br = 7 * k;
             fill.setShader(null);
-            fill.setColor(isImdb ? tone(0x26D99B00, 0x33F5C518) : tone(0x14000000, 0x1FFFFFFF));
-            c.drawRoundRect(tmp, badgeH / 2, badgeH / 2, fill);
-            lBadge.setColor(isImdb ? tone(0xFF8C5E00, 0xFFF5C518) : tone(0xFF48484A, 0xFFE5E5EA));
+            fill.setColor(tone(0x0A000000, 0x14FFFFFF));
+            c.drawRoundRect(tmp, br, br, fill);
+            rim.setShader(null);
+            rim.setColor(tone(0x3D000000, 0x59FFFFFF));
+            rim.setStrokeWidth(1.5f * k);
+            tmp.inset(0.75f * k, 0.75f * k);
+            c.drawRoundRect(tmp, br, br, rim);
+            rim.setStrokeWidth(2.5f * k);
+            lBadge.setColor(tone(0xFF48484A, 0xFFD1D1D6));
             c.drawText(badgeText, bx + badgePadX, bcy + Ui.halfCap(lBadge), lBadge);
         }
         String meta = beside ? p.meta : p.metaWithRating();
