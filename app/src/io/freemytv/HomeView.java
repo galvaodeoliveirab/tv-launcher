@@ -277,13 +277,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private Hero hero, heroFrom;
     private long heroFadeAt, bgFadeAt;
     private int glassStep;
-    // Personal (tvOS focus): a band of light crosses the focused card or app once, just after the focus lands on it.
-    private static final long GLARE_DELAY = 60, GLARE_MS = 400;   // done before the background starts to swap (BG_FOLLOW_MS)
-    private int glareCard = -1, glareTile = -1;
-    private long glareCardAt, glareTileAt;
-    private LinearGradient glareShader;
-    private final Matrix glareMatrix = new Matrix();
-    private final Paint glarePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Spring heroFocus = new Spring(0.28f, 0.85f, 0);
     private final RectF heroButton = new RectF();
     private Backdrop bgFrom, bgTo;     // null = gradient (no photo)
@@ -334,7 +327,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static final long BURST_MS = 1500;
     private int w, h;
     private float k = 1;
-    private String clockText = "", topClockText = "", dateText = "", weatherLine = "";
+    private String clockText = "", topClockText = "", dateText = "", weatherLine = "", dateCaption = "";
+    private int greetingHour = 12;
+    private static final SimpleDateFormat GREETING_HOUR = new SimpleDateFormat("H", Locale.ROOT);
+    static { GREETING_HOUR.setTimeZone(TimeZone.getTimeZone("America/Sao_Paulo")); }
+    private static final float L_CAPTION_BASE = 52;
+    private Paint lCaption;
+    private HomeData.Weather captionWeather;
+    private int captionPrefs = -1;
+    private String captionLanguage = "", weatherCaption = "";
     /** "Off in 42 min" next to the round buttons while the sleep timer runs (Settings > Sleep Timer); "" otherwise. */
     private String sleepText = "";
     private long weatherLineAt = -1;
@@ -793,6 +794,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         lCardMeta = Ui.text(Ui.medium, 25 * k, L_DIM);
         lBadge = Ui.numbers(Ui.semibold, 21 * k, L_INK);
         lTopMeta = Ui.text(Ui.medium, 26 * k, L_DIM);
+        lCaption = Ui.text(Ui.semibold, 21 * k, L_DIM);
+        lCaption.setLetterSpacing(0.07f);
         lQuote = Ui.numbers(Ui.regular, 21 * k, L_FAINT);
         lTip = Ui.text(Ui.semibold, 25 * k, L_INK);
         lTip.setTextAlign(Paint.Align.CENTER);
@@ -905,18 +908,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         // not 60: it shows a soft blur of the photo, so the steps don't show, and its shader was most of the GPU's time
         // on the picks (TCL Mali-G52, browsing quickly: 7% of the frames late, 0.5% like this). The background
         // itself still fades on every frame; the fade's last frame always redraws the glass.
-        int cardTarget = zone == Z_CARDS && picksMode() ? cardIndex : -1, tileTarget = zone == Z_SHELF ? shelfIndex : -1;
-        if (cardTarget != glareCard) {
-            glareCard = cardTarget;
-            glareCardAt = cardTarget >= 0 ? up : 0;
-        }
-        if (tileTarget != glareTile) {
-            glareTile = tileTarget;
-            glareTileAt = tileTarget >= 0 ? up : 0;
-        }
-        boolean cardGlare = glaring(glareCardAt, up), tileGlare = glaring(glareTileAt, up);
-        heroMoving |= cardGlare;
-        tilesMoving |= tileGlare;
         boolean glassFrame = bgFading && (bgFadeAt == 0 || glassStep++ % 3 == 0);
         if (!bgFading) glassStep = 0;
         if (tilesMoving || tilesDirty) tiles.invalidate();
@@ -953,41 +944,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         lastNanos = 0;
         Choreographer.getInstance().removeFrameCallback(this);
         Choreographer.getInstance().postFrameCallback(this);
-    }
-
-    private static boolean glaring(long at, long up) {
-        return at != 0 && up - at < GLARE_DELAY + GLARE_MS + 20;
-    }
-
-    /**
-     * The tvOS focus highlight: a soft diagonal band of light that crosses `r` once (left to right), fading in and out,
-     * clipped to its rounded corners. One gradient made once; nothing allocated per frame.
-     */
-    private void drawGlare(Canvas c, RectF r, float radius, long at, float strength) {
-        if (at == 0) return;
-        float t = (SystemClock.uptimeMillis() - at - GLARE_DELAY) / (float) GLARE_MS;
-        if (t <= 0 || t >= 1) return;
-        float e = t * t * (3 - 2 * t);
-        if (glareShader == null) {
-            glareShader = new LinearGradient(-1, 0, 1, 0, new int[] {0x00FFFFFF, 0x00FFFFFF, 0xFFFFFFFF, 0x00FFFFFF, 0x00FFFFFF},
-                    new float[] {0, 0.3f, 0.5f, 0.7f, 1}, Shader.TileMode.CLAMP);
-        }
-        float band = Math.max(r.width(), r.height()) * 0.3f;
-        float x = r.left - band + e * (r.width() + 2 * band);
-        glareMatrix.setScale(band, band);
-        glareMatrix.postRotate(18);
-        glareMatrix.postTranslate(x, r.centerY());
-        glareShader.setLocalMatrix(glareMatrix);
-        glarePaint.setShader(glareShader);
-        glarePaint.setAlpha(Math.round(255 * strength * (float) Math.sin(Math.PI * t)));
-        // Only the strip the light crosses is filled: on this GPU every blended pixel counts (the whole wide card cost
-        // 3% more late frames while browsing quickly). Its visible part is 0.4 band either side, plus the 18° slant.
-        float half = 0.4f * band + r.height() * 0.17f;
-        c.save();
-        c.clipRect(x - half, r.top, x + half, r.bottom);
-        c.drawRoundRect(r, radius, radius, glarePaint);
-        c.restore();
-        glarePaint.setShader(null);
     }
 
     private static boolean step(Spring[] springs, float dt) {
@@ -1066,6 +1022,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         clockText = Ui.clock(now);
         topClockText = TOP_CLOCK.format(now);
         dateText = Ui.date(now);
+        dateCaption = dateText.toUpperCase(Locale.getDefault());
+        greetingHour = Integer.parseInt(GREETING_HOUR.format(now));
+        if (heroLayer != null) heroLayer.invalidate();   // the date and the greeting, once a minute
         return true;
     }
 
@@ -1307,6 +1266,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         lCardTitle.setColor(tone(L_INK, WHITE));
         lCardMeta.setColor(tone(L_DIM, 0xFF98989D));
         lTopMeta.setColor(tone(L_DIM, 0xFF98989D));
+        if (lCaption != null) lCaption.setColor(tone(L_DIM, 0xFF98989D));
         lQuote.setColor(tone(L_FAINT, 0xB8FFFFFF));
         lTip.setColor(tone(L_INK, WHITE));
         lDate.setColor(tone(L_DIM, 0xFF98989D));
@@ -1839,7 +1799,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         } else {
             if (it.tile != null) roundImage(c, it.tile, it.tileShader, cell, r);
         }
-        if (i == glareTile) drawGlare(c, cell, r, glareTileAt, 0.3f);
     }
 
     /**
@@ -4425,7 +4384,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (HomeData.coinCount() > 0 || playingTab != null) drawQuotes(c);
             return;
         }
-        String hello = picksMode() ? Ui.tr("For You") : Ui.tr("Continue Watching");
+        // Personal (Apple's "Today" header): the date in small capitals over a greeting for the time of day, mirrored on
+        // the right by the weather over the clock (drawLightButtons).
+        String hello = picksMode() ? greeting() : Ui.tr("Continue Watching");
+        if (!dateCaption.isEmpty()) c.drawText(dateCaption, MARGIN * k - Ui.leftBearing(lCaption, dateCaption), L_CAPTION_BASE * k, lCaption);
         c.drawText(hello, MARGIN * k - Ui.leftBearing(lTitle, hello), L_TITLE_BASE * k, lTitle);
         titleRight = MARGIN * k + lTitle.measureText(hello);
         if (!picksMode()) {
@@ -4490,6 +4452,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         for (int i = 0; i < slots; i++) if (i != top) drawLightCard(c, i);
         if (top >= 0) drawLightCard(c, top);
         if (HomeData.coinCount() > 0 || playingTab != null) drawQuotes(c);
+    }
+
+    /** Bom dia (5–12 h), Boa tarde (12–18 h), Boa noite: in Porto Alegre's time, like the clock. */
+    private String greeting() {
+        int hour = greetingHour;
+        String en = hour >= 5 && hour < 12 ? "Good morning" : hour >= 12 && hour < 18 ? "Good afternoon" : "Good evening";
+        return Ui.tr(en);
     }
 
     private boolean picksOn() {
@@ -4585,7 +4554,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             rim.setAlpha(255);
             c.restore();
         }
-        if (i == glareCard) drawGlare(c, cell, r, glareCardAt, tone(0.34f, 0.24f));
         // The cards peeking in at the sides show only their image: their text would start off screen.
         if (p == null || base.left < 0 || base.left > (CONTENT_R - 100) * k) return;
         // Personal: rating pill beside the title when the whole title fits with it; else first on the details line.
@@ -4635,31 +4603,22 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (showClock) c.drawText(topClockText, clockLeft, L_TITLE_BASE * k, lTopClock);
         float metaLeft = clockLeft;
         if (showClock) {
-            float cy = L_TITLE_BASE * k - Ui.halfCap(lTopClock);
-            float right = clockLeft - 28 * k;
             HomeData.Weather wx = data.weather;
             if (Prefs.weather() && !Double.isNaN(wx.temp)) {
-                String deg = HomeData.degrees(wx.temp);
-                float dw = lTopMeta.measureText(deg);
-                c.drawText(deg, right - dw, cy + Ui.halfCap(lTopMeta), lTopMeta);
-                float iconSize = 30 * k;
+                if (wx != captionWeather || Prefs.version != captionPrefs || !Ui.language.equals(captionLanguage)) {
+                    captionWeather = wx;
+                    captionPrefs = Prefs.version;
+                    captionLanguage = Ui.language;
+                    weatherCaption = (HomeData.condition(wx.code, wx.isDay) + "  ·  " + HomeData.degrees(wx.temp)).toUpperCase(Locale.getDefault());
+                }
+                float right = CONTENT_R * k, base = L_CAPTION_BASE * k;
+                float tw = lCaption.measureText(weatherCaption);
+                c.drawText(weatherCaption, right - tw, base, lCaption);
+                float iconSize = 26 * k;
                 String sym = Symbols.weather(wx.code, wx.isDay);
                 float sw = Symbols.width(getContext(), sym, iconSize);
-                Symbols.draw(getContext(), c, sym, right - dw - 8 * k - sw / 2, cy, iconSize, lTopMeta.getColor());
-                right = right - dw - 8 * k - sw - 18 * k;
-                if (!dateText.isEmpty()) {
-                    String sep = "·";
-                    float sepW = lTopMeta.measureText(sep);
-                    c.drawText(sep, right - sepW, cy + Ui.halfCap(lTopMeta), lTopMeta);
-                    right -= sepW + 18 * k;
-                }
+                Symbols.draw(getContext(), c, sym, right - tw - 10 * k - sw / 2, base - Ui.halfCap(lCaption), iconSize, lCaption.getColor());
             }
-            if (!dateText.isEmpty()) {
-                float dtw = lTopMeta.measureText(dateText);
-                c.drawText(dateText, right - dtw, cy + Ui.halfCap(lTopMeta), lTopMeta);
-                right -= dtw;
-            }
-            metaLeft = right;
         }
         for (int i = 0; i < lightButtons.size(); i++) {
             HomeApps.Item it = lightButtons.get(i);
