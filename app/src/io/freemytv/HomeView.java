@@ -276,6 +276,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private int pickIndex, heroSlide = 1;
     private Hero hero, heroFrom;
     private long heroFadeAt, bgFadeAt;
+    private int glassStep;
     private final Spring heroFocus = new Spring(0.28f, 0.85f, 0);
     private final RectF heroButton = new RectF();
     private Backdrop bgFrom, bgTo;     // null = gradient (no photo)
@@ -893,13 +894,19 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         // drop frames (measured: ~50 ms of GPU per frame). The app tiles have no glass; the top buttons fade out as
         // they rise; the drawer is drawn resting in place; the glass shelf is redrawn once the drawer stops, so the
         // glass shows the background where it ended up.
+        // Personal: during a background swap the glass (shelf, corner buttons, drawer) follows it at 20 frames a second,
+        // not 60: it shows a soft blur of the photo, so the steps don't show, and its shader was most of the GPU's time
+        // on the picks (TCL Mali-G52, browsing quickly: 7% of the frames late, 0.5% like this). The background
+        // itself still fades on every frame; the fade's last frame always redraws the glass.
+        boolean glassFrame = bgFading && (bgFadeAt == 0 || glassStep++ % 3 == 0);
+        if (!bgFading) glassStep = 0;
         if (tilesMoving || tilesDirty) tiles.invalidate();
-        if (statusMoving || statusDirty || bgFading) status.invalidate();
+        if (statusMoving || statusDirty || glassFrame) status.invalidate();
         if (heroMoving || heroDirty || heroFading) heroLayer.invalidate();
-        if (drawerItemsMoving || drawerDirty || bgFading) drawerLayer.invalidate();
+        if (drawerItemsMoving || drawerDirty || glassFrame) drawerLayer.invalidate();
         if (gridMoving || gridDirty) sheetLayer.invalidate();
         if (drawerMoving || bgFading) sky.invalidate();
-        if (bgFading || (drawerWasMoving && !drawerMoving)) platter.invalidate();
+        if (glassFrame || (drawerWasMoving && !drawerMoving)) platter.invalidate();
         drawerWasMoving = drawerMoving;
         tilesDirty = statusDirty = heroDirty = drawerDirty = gridDirty = motionDirty = false;
         if (updateClock()) {
@@ -4233,9 +4240,63 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             fill.setColorFilter(null);
         }
         imagePaint.setColorFilter(v);
+        if (fading && bgFrom != null && bgTo != null && drawSkyMix(c, e)) {
+            imagePaint.setColorFilter(null);
+            return;
+        }
         if (fading && bgFrom != null) drawLightImage(c, bgFrom, bgTo == null ? 1 - e : 1);
         if (bgTo != null) drawLightImage(c, bgTo, fading ? e : 1);
         imagePaint.setColorFilter(null);
+    }
+
+    // Personal: the swap from one photo to the next is blended here (the photos are 240×135) and drawn as one opaque
+    // image, like a still background. On a TCL (Mali-G52) a still photo costs the GPU ~2 ms a frame, but two drawn one
+    // over the other with transparency kept the GPU at 24 ms a frame for the whole 0.8 s of the swap (browsing quickly:
+    // 11% of the frames late, 0.7% like this); blending them in an AGSL shader was worse. By day or by night (not in
+    // between: two images each). The colour filter (the drawer's veil) is already on imagePaint.
+    private Bitmap skyMix, skyMixA, skyMixB;
+    private int[] skyPxA, skyPxB, skyPxOut;
+    private int skyMixStep = -1;
+
+    private Bitmap skyImage(Backdrop b) {
+        if (night <= 0.001f) return b.lightImage;
+        if (night >= 0.999f) return b.nightImage;
+        return null;
+    }
+
+    private boolean drawSkyMix(Canvas c, float e) {
+        Bitmap a = skyImage(bgFrom), b = skyImage(bgTo);
+        if (a == null || b == null || a.getWidth() != b.getWidth() || a.getHeight() != b.getHeight()) return false;
+        int w = a.getWidth(), h = a.getHeight(), n = w * h;
+        if (skyMix == null || skyMix.getWidth() != w || skyMix.getHeight() != h) {
+            skyMix = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            skyPxA = new int[n];
+            skyPxB = new int[n];
+            skyPxOut = new int[n];
+            skyMixA = skyMixB = null;
+        }
+        if (a != skyMixA || b != skyMixB) {
+            a.getPixels(skyPxA, 0, w, 0, 0, w, h);
+            b.getPixels(skyPxB, 0, w, 0, 0, w, h);
+            skyMixA = a;
+            skyMixB = b;
+            skyMixStep = -1;
+        }
+        int step = Math.round(e * 255);   // 256 steps: the same frame twice is not blended again
+        if (step != skyMixStep) {
+            skyMixStep = step;
+            int f = step, g = 255 - step;
+            for (int i = 0; i < n; i++) {
+                int x = skyPxA[i], y = skyPxB[i];
+                int rb = (((x & 0xFF00FF) * g + (y & 0xFF00FF) * f) >>> 8) & 0xFF00FF;
+                int gg = (((x & 0x00FF00) * g + (y & 0x00FF00) * f) >>> 8) & 0x00FF00;
+                skyPxOut[i] = 0xFF000000 | rb | gg;
+            }
+            skyMix.setPixels(skyPxOut, 0, w, 0, 0, w, h);
+        }
+        imagePaint.setAlpha(255);
+        c.drawBitmap(skyMix, null, screen, imagePaint);
+        return true;
     }
 
     /** The card's colour as a pale tint by day, a deep one at night, with a fixed shade toward the bottom. */
