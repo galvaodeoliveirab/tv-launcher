@@ -1287,7 +1287,7 @@ final class Recs {
     /**
      * Personal: the stores a rental is in (short names, for the details line), and the first one with its app on the
      * TV becomes the card's app (YouTube opens on a search for the title). Google's store lives in Google TV's own home
-     * screen, which Free My TV mode turns off.
+     * screen, which TV Launcher mode turns off.
      */
     private List<String> rentalStores(JSONObject region, Pick p) throws org.json.JSONException {
         List<String> names = new ArrayList<>();

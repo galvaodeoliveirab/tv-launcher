@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds FreeMyTV.apk without Gradle: aapt2 -> javac -> d8 -> zipalign -> apksigner.
+# Builds TVLauncher.apk without Gradle: aapt2 -> javac -> d8 -> zipalign -> apksigner.
 # Needs a JDK (17+) and the Android SDK command-line tools (build-tools 34+, platform android-34). See README.md.
 #   ./build.sh             with config.properties (your city, your TMDB key)
 #   ./build.sh --generic   without it, as the APK on GitHub's releases: no key, and the TV's time zone gives the city
@@ -186,15 +186,15 @@ else "${JAVA_HOME:+$JAVA_HOME/bin/}jar" -u -M -f out/base.apk -C out classes.dex
 if [ -n "${FREEMYTV_KEYSTORE:-}" ]; then
   [ -n "${FREEMYTV_KEYSTORE_PASS:-}" ] || { echo "FREEMYTV_KEYSTORE_PASS is empty"; exit 1; }
   apksigner sign --ks "$FREEMYTV_KEYSTORE" --ks-pass env:FREEMYTV_KEYSTORE_PASS --key-pass env:FREEMYTV_KEYSTORE_PASS \
-    --out FreeMyTV.apk out/aligned.apk
+    --out TVLauncher.apk out/aligned.apk
 else
   if [ ! -f freemytv.keystore ]; then
     "$KEYTOOL" -genkeypair -keystore freemytv.keystore -alias freemytv -keyalg RSA -keysize 2048 -validity 20000 \
-      -storepass freemytv -keypass freemytv -dname "CN=Free My TV" >/dev/null 2>&1
+      -storepass freemytv -keypass freemytv -dname "CN=TV Launcher" >/dev/null 2>&1
   fi
-  apksigner sign --ks freemytv.keystore --ks-pass pass:freemytv --key-pass pass:freemytv --out FreeMyTV.apk out/aligned.apk
+  apksigner sign --ks freemytv.keystore --ks-pass pass:freemytv --key-pass pass:freemytv --out TVLauncher.apk out/aligned.apk
 fi
 case "$(uname -s)" in
-  Darwin|Linux) chmod 600 FreeMyTV.apk; if [ -f FreeMyTV.apk.idsig ]; then chmod 600 FreeMyTV.apk.idsig; fi ;;
+  Darwin|Linux) chmod 600 TVLauncher.apk; if [ -f TVLauncher.apk.idsig ]; then chmod 600 TVLauncher.apk.idsig; fi ;;
 esac
-echo "Built FreeMyTV.apk ($(du -h FreeMyTV.apk | cut -f1)). Install: adb install -r FreeMyTV.apk"
+echo "Built TVLauncher.apk ($(du -h TVLauncher.apk | cut -f1)). Install: adb install -r TVLauncher.apk"

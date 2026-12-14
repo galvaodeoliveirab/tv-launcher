@@ -326,7 +326,7 @@ final class HomeApps {
         return shortcut(kind, key, label, symbol);
     }
 
-    /** Free My TV settings, in the corner of the home screen. */
+    /** TV Launcher settings, in the corner of the home screen. */
     /** The TV's own settings (android.settings.SETTINGS). */
     static Item tvSettings() {
         return shortcut(ANDROID_SETTINGS, "tv-settings", Ui.tr("TV Settings"), "tv_settings");
@@ -573,7 +573,7 @@ final class HomeApps {
             music.setTile(musicTile());
             items.add(music);
         }
-        items.add(special(c, SETTINGS, "freemytv-settings", "Free My TV", "sparkles"));
+        items.add(special(c, SETTINGS, "freemytv-settings", "TV Launcher", "sparkles"));
         if (Prefs.cinema()) for (Item item : items) prepareMark(c,item,true);
         return items;
     }

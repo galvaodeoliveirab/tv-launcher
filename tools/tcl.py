@@ -20,7 +20,7 @@ SDK = Path(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") 
 ADB = SDK / "platform-tools/adb"
 PACKAGE = "io.freemytv"
 PROCESS = PACKAGE + ":home"
-APK = ROOT / "FreeMyTV.apk"
+APK = ROOT / "TVLauncher.apk"
 
 
 def run(*args, timeout=30):
@@ -117,7 +117,7 @@ class TV:
         print(f"{brand} {model} · Android {version}")
         paths = self.adb("shell", "pm", "path", PACKAGE).splitlines()
         if len(paths) != 1 or not paths[0].startswith("package:/") or not paths[0].endswith(".apk"):
-            raise RuntimeError("Free My TV ausente ou com instalação dividida. Operação interrompida.")
+            raise RuntimeError("TV Launcher ausente ou com instalação dividida. Operação interrompida.")
         return paths[0][8:]
 
     def measure(self):

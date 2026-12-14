@@ -141,7 +141,7 @@ final class ICloudCalendar {
         StringBuilder s = new StringBuilder();
         line(s, "BEGIN:VCALENDAR");
         line(s, "VERSION:2.0");
-        line(s, "PRODID:-//Free My TV//Esportes//PT");
+        line(s, "PRODID:-//TV Launcher//Esportes//PT");
         line(s, "CALSCALE:GREGORIAN");
         line(s, "BEGIN:VEVENT");
         line(s, "UID:" + uid);

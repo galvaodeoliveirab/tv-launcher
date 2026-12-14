@@ -3,7 +3,7 @@ package io.freemytv;
 import android.content.Context;
 import android.graphics.*;
 
-/** Mono Claro keeps one quiet surface from the clock through the catalogue. */
+/** TV Launcher keeps one quiet surface from the clock through the catalogue. */
 final class Mono {
     static final int PAPER = 0xfff8f8f8, INK = 0xff161616, WHITE = 0xffffffff;
     final FlipClock flip = Prefs.flipClock() ? new FlipClock() : null;
