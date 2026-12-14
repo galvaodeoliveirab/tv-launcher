@@ -6,7 +6,8 @@ config.properties
 webos-apps.local.json
 webos-icons.local/
 
-# Build output
+# Local builds, captures and recovery files
+backups/
 out/
 *.apk
 *.ipk
@@ -17,3 +18,6 @@ __pycache__/
 # macOS
 .DS_Store
 tools/.i18n-cache.json
+
+# Local artwork
+/generated_images/

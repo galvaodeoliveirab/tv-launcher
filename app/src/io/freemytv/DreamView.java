@@ -21,6 +21,7 @@ import android.text.TextPaint;
 import android.text.TextUtils;
 import android.view.Choreographer;
 import android.view.View;
+import android.os.Build;
 
 import java.io.File;
 import java.util.HashSet;
@@ -165,12 +166,14 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         scene.setMotion(0.4f, 0.32f);
         scene.applyPalette();
         content.setUseCompositingLayer(true, null);
-        try {
-            glassShader = new RuntimeShader(Shaders.GLASS_TEXT);
-            glassPaint.setShader(glassShader);
-        } catch (RuntimeException | LinkageError e) {   // Android 8 to 12: no AGSL
-            AppLog.w("glass clock unavailable: " + e.getMessage());
-            glassShader = null;
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                glassShader = new RuntimeShader(Shaders.GLASS_TEXT);
+                glassPaint.setShader(glassShader);
+            } catch (RuntimeException | LinkageError e) {   // Fall back to a plain clock
+                AppLog.w("glass clock unavailable: " + e.getMessage());
+                glassShader = null;
+            }
         }
         black.setColor(0xFF000000);
         shadowPaint.setColor(0xFF000000);
@@ -395,7 +398,7 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
 
     /** The photos the clock's glass shows (the current one and, during a crossfade, the incoming one). */
     private void bindPhotos() {
-        if (glassShader == null || current == null) return;
+        if (Build.VERSION.SDK_INT < 33 || glassShader == null || current == null) return;
         glassShader.setInputShader("imageA", current.shader);
         glassShader.setInputShader("imageB", incoming != null ? incoming.shader : current.shader);
     }
@@ -614,7 +617,7 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
 
     private void drawGlass(Canvas c, float alpha, float e) {
         Glass g = glass;
-        if (g == null || glassShader == null || alpha <= 0.004f) return;
+        if (Build.VERSION.SDK_INT < 33 || g == null || glassShader == null || alpha <= 0.004f) return;
         // The glass samples the frosted version (1/6 of the photo): same position, with the scale 6 times larger.
         float f = Backdrop.PHOTO_FROST;
         glassShader.setFloatUniform("placeA", placeA[0], placeA[1], placeA[2] * f);
@@ -632,7 +635,7 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
     /** Builds the glass clock's digits in the background (once a minute) and swaps them in when they're ready. */
     private void buildGlass(String text) {
         glassFor = text;
-        if (glassShader == null || text.isEmpty()) {
+        if (Build.VERSION.SDK_INT < 33 || glassShader == null || text.isEmpty()) {
             chromeDirty = true;
             return;
         }

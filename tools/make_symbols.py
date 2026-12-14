@@ -20,7 +20,7 @@ MAP = {
     "live_tv": ("live_tv", 1), "bitcoin": ("currency_bitcoin", 0),
     "keystone": ("settings_overscan", 1), "cast": ("cast", 1),
     "headphones": ("headphones", 1), "keyboard": ("keyboard", 1), "mouse": ("mouse", 1),
-    "bluetooth": ("bluetooth", 0),
+    "bluetooth": ("bluetooth", 0), "lightbulb": ("lightbulb", 1),
 }
 
 

@@ -4,6 +4,8 @@
 #   ./build.sh             with config.properties (your city, your TMDB key)
 #   ./build.sh --generic   without it, as the APK on GitHub's releases: no key, and the TV's time zone gives the city
 set -euo pipefail
+# Personal builds contain account credentials, including their intermediate files.
+umask 077
 cd "$(dirname "$0")"
 GENERIC=false
 for arg in "$@"; do [ "$arg" = "--generic" ] && GENERIC=true; done
@@ -20,6 +22,11 @@ fi
 BT="$SDK/build-tools/$(ls "$SDK/build-tools" | sort -V | tail -1)"
 AJ="$(ls -d "$SDK"/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -1 || true)"
 [ -f "${AJ:-}" ] || { echo "Android platform not found. Run: sdkmanager \"platforms;android-34\""; exit 1; }
+if [ -z "${JAVA_HOME:-}" ] && [ "$(uname -s)" = Darwin ]; then
+  for jdk in "$HOME"/Library/Java/jdk-17*/Contents/Home; do
+    if [ -x "$jdk/bin/javac" ]; then export JAVA_HOME="$jdk"; fi
+  done
+fi
 JAVAC="${JAVA_HOME:+$JAVA_HOME/bin/}javac"
 JAVA="${JAVA_HOME:+$JAVA_HOME/bin/}java"
 KEYTOOL="${JAVA_HOME:+$JAVA_HOME/bin/}keytool"
@@ -61,6 +68,16 @@ CRYPTO=false; [ "$(prop show_crypto true)" = "true" ] && CRYPTO=true
 ANIMATION=false; [ "$(prop hide_animation false)" = "true" ] && ANIMATION=true
 SAVER=true; [ "$(prop screensaver true)" = "false" ] && SAVER=false
 
+# Personal: the house's Tuya lamps (tuya_N_name/_id/_key/_ip) as "name|id|key|ip;…" (Casa).
+TUYA=""
+if ! $GENERIC; then
+  for n in 1 2 3 4 5 6 7 8 9; do
+    id="$(prop "tuya_${n}_id" '')"
+    [ -n "$id" ] || continue
+    TUYA="${TUYA}$(prop "tuya_${n}_name" "Luz $n")|${id}|$(prop "tuya_${n}_key" '')|$(prop "tuya_${n}_ip" '');"
+  done
+fi
+
 rm -rf out && mkdir -p out/gen/io/freemytv out/classes
 cat > out/gen/io/freemytv/Config.java <<EOF
 package io.freemytv;
@@ -72,12 +89,19 @@ final class Config {
     static final String TMDB_KEY = "$(prop tmdb_key '')";
     static final String WATCHMODE_KEY = "$(prop watchmode_key '')";
     static final String OMDB_KEY = "$(prop omdb_key '')";
+    static final boolean IMDB_DATASET = "$(prop imdb_ratings false)".equalsIgnoreCase("true");
+    static final String SPOTIFY_CLIENT = "$(prop spotify_client_id '')";
+    static final String SPOTIFY_REFRESH = "$(prop spotify_refresh_token '')";
+    static final String ICLOUD_USER = "$(prop icloud_user '')";
+    static final String ICLOUD_PASSWORD = "$(prop icloud_app_password '')";
+    static final String ICLOUD_CALENDAR = "$(prop icloud_calendar '')";
     static final String PLEX_URL = "$(prop plex_url '')";
     static final String PLEX_TOKEN = "$(prop plex_token '')";
     static final String TMDB_REGION = "$REGION";
     static final String LATITUDE = "$LAT";
     static final String LONGITUDE = "$LON";
     static final String CITY = "$(prop city '')";
+    static final String TUYA = "$TUYA";
     static final String LANGUAGE = "$(prop language auto)";
     static final String CURRENCY = "$CURRENCY";
     static final String TEMPERATURE = "$(prop temperature auto)";
@@ -95,7 +119,7 @@ EOF
 "$BT/aapt2" compile --dir app/res -o out/res.zip
 # Fonts uncompressed: Android reads them straight from the APK.
 "$BT/aapt2" link -o out/base.apk -I "$AJ" --manifest app/AndroidManifest.xml --java out/gen out/res.zip \
-  --min-sdk-version 26 --target-sdk-version 33 -A app/assets -0 ttf
+  -A app/assets -0 ttf
 # Windows aapt2 packs assets with backslash separators ("assets/symbols\x.png") and Android
 # cannot find them: the home screen loses its icons and fonts. Rename the zip entries to "/".
 case "$(uname -s 2>/dev/null)" in
@@ -170,4 +194,7 @@ else
   fi
   apksigner sign --ks freemytv.keystore --ks-pass pass:freemytv --key-pass pass:freemytv --out FreeMyTV.apk out/aligned.apk
 fi
+case "$(uname -s)" in
+  Darwin|Linux) chmod 600 FreeMyTV.apk; if [ -f FreeMyTV.apk.idsig ]; then chmod 600 FreeMyTV.apk.idsig; fi ;;
+esac
 echo "Built FreeMyTV.apk ($(du -h FreeMyTV.apk | cut -f1)). Install: adb install -r FreeMyTV.apk"

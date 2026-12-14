@@ -58,6 +58,8 @@ final class HomeApps {
     static final int APP = 0, LIVE_TV = 1, INPUT = 2, ALL_APPS = 3, SETTINGS = 4, ANDROID_SETTINGS = 5, DEVICE = 6;
     /** The "HDMI Inputs" button: opens the bottom drawer on the inputs (the home screen handles it). */
     static final int INPUTS = 7;
+    /** Personal: the search screen (SearchActivity), always the first round button. */
+    static final int SEARCH = 8;
     /** Image size of each card (16:9; on screen it shows up to ~330 px wide). */
     static final int TILE_W = 384, TILE_H = 216;
 
@@ -70,6 +72,7 @@ final class HomeApps {
         Bitmap tile;        // 16:9 card (apps and specials): set with setTile
         BitmapShader tileShader;   // the card's, for its rounded corners (made with the card, never while drawing)
         Bitmap logo;        // colored logo with no background (shelf); null = use the card
+        Bitmap mark;       // uncoloured silhouette for Mono, or null for the typeset app name
         Bitmap logoDark;    // version for a light background (YouTube's white icon), if any
         float logoInk;      // fraction of the logo with ink (thin logos are drawn larger, with the same "weight")
         float logoScale = 1; // size tweak by eye (compact logos need more)
@@ -178,14 +181,18 @@ final class HomeApps {
             if (items.size() >= max) break;
             Intent launch = launchIntent(pm, pkg);
             if (launch == null) continue;
-            ResolveInfo ri = pm.resolveActivity(launch, 0);
             String[] d = known(pkg);
             Item it = new Item();
             it.kind = APP;
             it.pkg = pkg;
-            if (d == null) {
+            if (MUSIC.equals(pkg)) {
+                it.key = "music";
+                it.label = MUSIC_NAME;
+                it.setTile(musicTile());
+            } else if (d == null) {
                 // An app picked in Settings > Shelf that isn't in SHELF: its own name and TV art.
                 it.key = pkg;
+                ResolveInfo ri = pm.resolveActivity(launch, 0);
                 it.label = ri != null ? String.valueOf(ri.loadLabel(pm)) : pkg;
                 it.setTile(appTile(c, null, pkg, 0));
             } else {
@@ -197,6 +204,7 @@ final class HomeApps {
                 it.logoDark = ownLogoCached(c, d[0] + "-dark");
                 it.logoScale = Float.parseFloat(d[5]);
             }
+            prepareMark(c,it,extract);
             items.add(it);
         }
         return items;
@@ -210,7 +218,14 @@ final class HomeApps {
     /** The shelf's packages in order: the user's list (Settings > Shelf), or the built-in one. */
     static List<String> shelfPackages(Context c) {
         List<String> custom = Prefs.shelf();
-        if (custom != null) return custom;
+        if (custom != null) {
+            if (!Prefs.musicSeeded()) {   // personal: the record player comes in once, as the last of the six in view
+                if (!custom.contains(MUSIC)) custom.add(Math.min(SHELF_VISIBLE - 1, custom.size()), MUSIC);
+                Prefs.setMusicSeeded();
+                Prefs.setShelf(custom);
+            }
+            return custom;
+        }
         List<String> out = new ArrayList<>();
         Set<String> keys = new HashSet<>();
         PackageManager pm = c.getPackageManager();
@@ -229,6 +244,7 @@ final class HomeApps {
         List<String[]> out = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (String[] d : SHELF) if (launchIntent(pm, d[2]) != null && seen.add(d[2])) out.add(new String[] {d[2], d[1]});
+        if (seen.add(MUSIC)) out.add(new String[] {MUSIC, MUSIC_NAME});
         List<String[]> more = new ArrayList<>();
         for (String[] app : launchable(c)) {
             if (app[0].equals(c.getPackageName()) || HIDDEN.contains(app[0]) || !seen.add(app[0])) continue;
@@ -251,7 +267,7 @@ final class HomeApps {
 
     static final String TOP_LIVE = "live", TOP_INPUTS = "inputs", TOP_SETTINGS = "settings";
     static final List<String> TOP_DEFAULT = Collections.unmodifiableList(java.util.Arrays.asList(TOP_LIVE, TOP_INPUTS, TOP_SETTINGS));
-    static final int MAX_TOP = TOP_DEFAULT.size();
+    static final int MAX_TOP = TOP_DEFAULT.size() + 1;   // personal: + search
 
     /** The keys of the top buttons, in order (Settings > Top Buttons; by default Live TV, HDMI Inputs, Settings). */
     static List<String> topButtonKeys() {
@@ -265,6 +281,7 @@ final class HomeApps {
     /** The top buttons, ready to draw (0 to 3 of them). */
     static List<Item> topButtons() {
         List<Item> items = new ArrayList<>();
+        items.add(action(SEARCH, "search", "Buscar", "search"));   // personal
         for (String key : topButtonKeys()) items.add(topButton(key));
         return items;
     }
@@ -547,7 +564,17 @@ final class HomeApps {
         synchronized (HomeApps.class) {
             TILES.keySet().removeIf(k -> k.contains(".") && !seen.contains(k));
         }
+        if (!onShelf.contains(MUSIC)) {   // personal: off the shelf, the record player is still here
+            Item music = new Item();
+            music.kind = APP;
+            music.pkg = MUSIC;
+            music.key = "music";
+            music.label = MUSIC_NAME;
+            music.setTile(musicTile());
+            items.add(music);
+        }
         items.add(special(c, SETTINGS, "freemytv-settings", "Free My TV", "sparkles"));
+        if (Prefs.cinema()) for (Item item : items) prepareMark(c,item,true);
         return items;
     }
 
@@ -575,6 +602,17 @@ final class HomeApps {
                 }
                 break;
             case LIVE_TV:
+                // Only the antenna tile. Sports links and other devices keep their original target.
+                if (a instanceof HomeActivity && Prefs.cinema() && "tv".equals(it.symbol)
+                        && a.checkSelfPermission("android.permission.READ_TV_LISTINGS") == PackageManager.PERMISSION_GRANTED
+                        && AirSource.supported(tunerInput(a))) {
+                    try {
+                        a.startActivity(new Intent(a, AirActivity.class), options);
+                        return true;
+                    } catch (RuntimeException unavailable) {
+                        AppLog.w("air: guide unavailable");
+                    }
+                }
                 intent = liveTv(a);
                 break;
             case INPUT:
@@ -741,9 +779,76 @@ final class HomeApps {
         return out;
     }
 
+    /** Personal: the record player's place on the shelf, kept, moved and taken off like an app's. */
+    static final String MUSIC = HomeMode.PKG + "#music";
+    static final String MUSIC_NAME = "Toca-discos";
+
     static Intent launchIntent(PackageManager pm, String pkg) {
+        if (MUSIC.equals(pkg)) return new Intent().setComponent(new ComponentName(HomeMode.PKG, MusicActivity.class.getName()));
         Intent intent = pm.getLeanbackLaunchIntentForPackage(pkg);
         return intent != null ? intent : pm.getLaunchIntentForPackage(pkg);
+    }
+
+    // Cached only as long as the underlying app artwork. A package replacement invalidates it.
+    private static final Map<Bitmap,Bitmap> MONO = new java.util.WeakHashMap<>();
+
+    private static void prepareMark(Context c, Item it, boolean worker) {
+        if (!Prefs.cinema()) return;
+        int style=MonoMask.style(it.pkg,it.label);
+        if (it.logo != null && style != MonoMask.YOUTUBE) {
+            it.mark=it.logo;
+            return;
+        }
+        Bitmap src=it.logo != null ? it.logo : it.tile;
+        if (src == null) return;
+        synchronized (MONO) {
+            if (MONO.containsKey(src)) {
+                it.mark=MONO.get(src);
+            } else if (worker) {
+                if (MUSIC.equals(it.pkg)) {
+                    it.mark=vinyl();
+                } else if (it.kind==APP) {
+                    // Use the transparent wordmark shared with the web launcher.
+                    // The system banner remains the fallback and the cache key.
+                    Bitmap art = style == MonoMask.YOUTUBE ? ownLogoCached(c,"mono-youtube") : null;
+                    if (art == null) art = src;
+                    int w=art.getWidth(), h=art.getHeight();
+                    int[] pixels=new int[w*h];
+                    art.getPixels(pixels,0,w,0,0,w,h);
+                    if (MonoMask.separate(pixels,w,h,style)) {
+                        it.mark=trim(Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888));
+                    }
+                }
+                if (it.mark!=null) it.mark.setHasMipMap(true);
+                MONO.put(src,it.mark);
+            }
+        }
+        if (it.mark!=null) {
+            it.logoInk=ink(it.mark);
+            if (style==MonoMask.YOUTUBE || style==MonoMask.TWITCH) it.logoScale=1.1f;
+            else if (it.label!=null && it.label.toLowerCase(Locale.ROOT).startsWith("kick")) it.logoScale=1.16f;
+        }
+    }
+
+    private static Bitmap vinyl() {
+        Bitmap disc=Bitmap.createBitmap(266,200,Bitmap.Config.ARGB_8888);
+        Canvas c=new Canvas(disc);
+        Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(0xffffffff);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(12);
+        c.drawCircle(100,100,91,p);
+        c.drawCircle(100,100,33,p);
+        c.drawCircle(100,100,3,p);
+        p.setStrokeWidth(7);
+        c.drawArc(34,34,166,166,190,64,false,p);
+        c.drawArc(34,34,166,166,10,64,false,p);
+        p.setStrokeWidth(12);
+        c.drawLine(249,26,249,132,p);
+        c.drawLine(249,132,204,177,p);
+        c.drawCircle(249,18,9,p);
+        return disc;
     }
 
     // MARK: - Colored logos (shelf)
@@ -1214,6 +1319,38 @@ final class HomeApps {
         canvas.drawBitmap(small, Math.round((TILE_W - small.getWidth()) / 2f), Math.round((TILE_H - small.getHeight()) / 2f),
                 new Paint(Paint.FILTER_BITMAP_FLAG));
         if (small != logo) small.recycle();
+        return b;
+    }
+
+    /** Personal: the record player's tile: a disc on walnut. */
+    private static synchronized Bitmap musicTile() {
+        if (TILES.containsKey("music")) return TILES.get("music");
+        Bitmap b = Bitmap.createBitmap(TILE_W, TILE_H, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setShader(new LinearGradient(0, 0, 0, TILE_H, 0xFF8A5630, 0xFF54301A, Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, TILE_W, TILE_H, p);
+        p.setShader(null);
+        float x = TILE_W * .44f, y = TILE_H * .5f, r = TILE_H * .41f;
+        p.setColor(0xFF15120F);
+        c.drawCircle(x, y, r, p);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(1.5f);
+        p.setColor(0xFF33302C);
+        for (float g = r * .5f; g < r * .96f; g += r * .09f) c.drawCircle(x, y, g, p);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0xFFE2683C);
+        c.drawCircle(x, y, r * .36f, p);
+        p.setColor(0xFFF5E6C8);
+        c.drawCircle(x, y, r * .07f, p);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeWidth(8);
+        p.setColor(0xFFE9DFCB);
+        c.drawLine(TILE_W * .79f, TILE_H * .18f, TILE_W * .77f, TILE_H * .58f, p);
+        c.drawLine(TILE_W * .77f, TILE_H * .58f, TILE_W * .64f, TILE_H * .72f, p);
+        b.setHasMipMap(true);
+        TILES.put("music", b);
         return b;
     }
 

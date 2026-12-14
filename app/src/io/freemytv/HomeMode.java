@@ -341,7 +341,7 @@ final class HomeMode {
     /** The widget as Home Settings (:home) saved it. */
     private static boolean nowPlayingOn() {
         Prefs.reload();
-        return Prefs.nowPlaying();
+        return Prefs.nowPlaying() || Prefs.music();   // personal: the record player reads the session too
     }
 
     /** Allows our listener and proves it took (refused, the widget's row shows Unavailable), or takes it back. */

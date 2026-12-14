@@ -796,7 +796,7 @@ public class SettingsActivity extends Activity {
                                 screen = HOME_SETTINGS;
                             } else if (screen == PICK_FROM) {
                                 countServicesOff();
-                                pickScroll = 0;   // the Picks screen has two rows
+                                pickScroll = 0;   // the Picks screen is short
                                 focus = 1;
                                 screen = PICKS;
                             } else if (screen == WATCH_APPS) {
@@ -874,11 +874,14 @@ public class SettingsActivity extends Activity {
         }
 
         private String[] picksLabels() {
-            return new String[] {Ui.tr("Picks per tab"), Ui.tr("Picks from")};
+            return new String[] {Ui.tr("Picks per tab"), Ui.tr("Picks from"), Ui.tr("Layout"),
+                    "pt".equals(Ui.language) ? "Relógio do Mono" : "Mono clock"};
         }
 
         private String[] picksValues() {
-            return new String[] {String.valueOf(Prefs.cards()), someServicesOff ? Ui.tr("services|Some") : Ui.tr("services|All")};
+            return new String[] {String.valueOf(Prefs.cards()), someServicesOff ? Ui.tr("services|Some") : Ui.tr("services|All"),
+                    Prefs.cinema() ? "Mono Claro" : Ui.tr("Classic"),
+                    Prefs.flipClock() ? ("pt".equals(Ui.language) ? "Abas" : "Flip") : "Inter"};
         }
 
         private String[] settingValues() {
@@ -1137,8 +1140,13 @@ public class SettingsActivity extends Activity {
             if (unavailable(focus) != null && !turnOff) return;
             if (screen == PICKS) {
                 if (focus == 0) {
-                    int n = Prefs.cards() - 3, span = Recs.MAX_CARDS - 3 + 1;
-                    Prefs.setCards(3 + (n + dir + span) % span);
+                    int min = Prefs.cinema() ? 6 : 3;
+                    int n = Prefs.cards() - min, span = (Prefs.cinema() ? CatalogPolicy.PAGE : Recs.MAX_CARDS) - min + 1;
+                    Prefs.setCards(min + (n + dir + span) % span);
+                } else if (focus == 2) {
+                    Prefs.setCinema(!Prefs.cinema());
+                } else if (focus == 3) {
+                    Prefs.setFlipClock(!Prefs.flipClock());
                 }
                 return;
             }

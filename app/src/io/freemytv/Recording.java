@@ -25,6 +25,7 @@ abstract class Recording {
     abstract void setTranslationY(float y);
     abstract void draw(Canvas c);
 
+    @android.annotation.TargetApi(29)
     private static final class Node extends Recording {
         private final RenderNode node;
 

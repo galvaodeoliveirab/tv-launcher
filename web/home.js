@@ -318,6 +318,9 @@
   var Z = {TOP: 'top', CARDS: 'cards', SHELF: 'shelf', DRAWER: 'drawer', APPS: 'apps', SETTINGS: 'settings', EDIT: 'edit', LANG: 'lang', CITY: 'city', KEY: 'key', ABOUT: 'about'};
   var st = {zone: Z.SHELF, top: 0, tab: 0, card: 0, shelf: 0, drawer: 0, grid: 0, row: 0, edit: 0, lang: 0, city: 0, key: 0};
   var cards = [];
+  var lastCard = [];
+
+  function pickKey(p) { return p.kind + ':' + p.id; }
 
   function sheetOpen() { return st.zone === Z.APPS || st.zone === Z.SETTINGS || st.zone === Z.EDIT || st.zone === Z.LANG || st.zone === Z.CITY || st.zone === Z.KEY || st.zone === Z.ABOUT; }
 
@@ -333,6 +336,7 @@
     setClass($('quotes'), 'hide', st.zone === Z.TOP && st.top >= 3);
     layoutCards();
     list = $('cards').children;
+    if (st.zone === Z.CARDS && cards[st.card]) lastCard[st.tab] = {index: st.card, key: pickKey(cards[st.card])};
     for (i = 0; i < list.length; i++) setClass(list[i], 'focus', st.zone === Z.CARDS && st.card === i);
     list = $('tiles').children;
     for (i = 0; i < list.length; i++) setClass(list[i], 'focus', st.zone === Z.SHELF && st.shelf === i);
@@ -420,8 +424,13 @@
     setClass(body, 'no-picks', !list.length);
     setClass(body, 'no-key', !Data.hasKey());   // as on Android: no title or tabs that could never show anything
     if (!Data.hasKey() && st.zone === Z.TOP && st.top < 3) st.top = 3;
+    var saved = lastCard[st.tab];
+    if (saved) {
+      st.card = saved.index;
+      for (var j = 0; j < list.length; j++) if (pickKey(list[j]) === saved.key) { st.card = j; break; }
+    }
     var same = list.length === cards.length;
-    for (var i = 0; same && i < list.length; i++) same = list[i].id === cards[i].id && list[i].backdrop === cards[i].backdrop && list[i].meta === cards[i].meta;
+    for (var i = 0; same && i < list.length; i++) same = pickKey(list[i]) === pickKey(cards[i]) && list[i].title === cards[i].title && list[i].poster === cards[i].poster && list[i].backdrop === cards[i].backdrop && list[i].meta === cards[i].meta;
     if (same && holder.children.length === list.length) return;
     cards = list;
     holder.innerHTML = '';
@@ -432,6 +441,10 @@
       var poster = el('div', 'layer', img);
       poster.style.backgroundImage = 'url(' + (p.poster ? Data.image(p.poster, 'w342') : Data.image(p.backdrop, 'w780')) + ')';
       el('div', 'layer back', img);
+      if (list.length > 1) {
+        var position = el('div', 'position', img);
+        for (var dot = 0; dot < list.length; dot++) el('span', dot === c ? 'current' : '', position);
+      }
       el('div', 'name', card, p.title);
       if (p.meta) el('div', 'meta', card, p.meta);
       hover(card, Z.CARDS, c);
@@ -1251,7 +1264,10 @@
   function activate() {
     switch (st.zone) {
       case Z.TOP:
-        if (st.top < 3) return;
+        if (st.top < 3) {
+          if (cards.length) { st.zone = Z.CARDS; updateFocus(); }
+          return;
+        }
         if (st.top === 3) { var live = liveTV(); if (live) launcher(live.id, tr('Live TV'))(); }
         else if (st.top === 4) { st.zone = Z.SHELF; openDrawer(); st.drawer = 1 < drawerInputs ? 1 : 0; updateFocus(); }
         else openSettings();
@@ -1293,7 +1309,7 @@
   function selectTab(i) {
     if (i === st.tab) return;
     st.tab = i;
-    // A tab opens at its first pick, its row at the start: at once, as on Android, not sliding from the last tab's place.
+    // Restore this tab's selection without sliding from the last tab's place.
     st.card = 0;
     var holder = $('cards');
     holder.style.webkitTransition = holder.style.transition = 'none';
@@ -1324,7 +1340,7 @@
           st.top = Math.max(Data.hasKey() ? 0 : 3, Math.min(5, st.top + dx));   // without the picks the tabs can't hold focus
           if (st.top < 3) selectTab(st.top);   // as on Apple TV: focusing a tab selects it
         } else if (dy > 0) {
-          if (cards.length) { st.zone = Z.CARDS; st.card = Math.min(cards.length - 1, st.top < 3 ? 0 : cards.length - 1); }
+          if (cards.length) { st.zone = Z.CARDS; st.card = Math.min(cards.length - 1, st.top < 3 ? st.card : cards.length - 1); }
           else st.zone = Z.SHELF;
         }
         break;
@@ -1565,6 +1581,7 @@
     closeSheets();
     st.zone = Z.SHELF;
     st.shelf = 0;
+    lastCard = [];
     st.card = 0;
     selectTab(0);
     updateFocus();

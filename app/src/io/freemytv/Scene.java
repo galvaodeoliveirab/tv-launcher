@@ -9,6 +9,7 @@ import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.RuntimeShader;
 import android.graphics.Shader;
+import android.os.Build;
 
 /**
  * Background (aurora) and glass, using the shaders in Shaders. The aurora is drawn into a ¼-scale layer, scaled up,
@@ -61,18 +62,20 @@ final class Scene {
 
     Scene(boolean withGlass) {
         this.withGlass = withGlass;
-        try {
-            aurora = new RuntimeShader(Shaders.AURORA);
-            glass = new RuntimeShader(Shaders.GLASS);
-            liquid = new RuntimeShader(Shaders.LIQUID);
-            auroraPaint.setShader(aurora);
-            glassPaint.setShader(glass);
-            liquidPaint.setShader(liquid);
-        } catch (RuntimeException | LinkageError e) {   // Android 8 to 12: no AGSL, flat look instead
-            AppLog.w("shader unavailable, using gradient: " + e.getMessage());
-            aurora = null;
-            glass = null;
-            liquid = null;
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                aurora = new RuntimeShader(Shaders.AURORA);
+                glass = new RuntimeShader(Shaders.GLASS);
+                liquid = new RuntimeShader(Shaders.LIQUID);
+                auroraPaint.setShader(aurora);
+                glassPaint.setShader(glass);
+                liquidPaint.setShader(liquid);
+            } catch (RuntimeException | LinkageError e) {   // A driver may reject a shader
+                AppLog.w("shader unavailable, using gradient: " + e.getMessage());
+                aurora = null;
+                glass = null;
+                liquid = null;
+            }
         }
         auroraNode.setUseCompositingLayer(true, layerPaint);
         flatRim.setStyle(Paint.Style.STROKE);
@@ -90,13 +93,13 @@ final class Scene {
         lw = Math.max(1, Math.round(w / 4f));
         lh = Math.max(1, Math.round(h / 4f));
         auroraNode.setPosition(0, 0, lw, lh);
-        if (glass == null) {
+        if (Build.VERSION.SDK_INT < 33 || glass == null) {
             // The sheen fades over a fixed height from each glass's top edge, drawn with a translate: a local matrix
             // per glass would rebuild the native gradient on every draw on Android 8 to 12.
             sheenPaint.setShader(new android.graphics.LinearGradient(0, 0, 0, Math.max(1, h * 0.1f),
                     new int[] {0x66FFFFFF, 0x1AFFFFFF, 0x05FFFFFF}, new float[] {0, 0.45f, 1}, Shader.TileMode.CLAMP));
         }
-        if (aurora != null) {
+        if (Build.VERSION.SDK_INT >= 33 && aurora != null) {
             aurora.setFloatUniform("res", w, h);
             aurora.setFloatUniform("layer", lw, lh);
             setFrostScale();
@@ -120,7 +123,7 @@ final class Scene {
 
     private void push() {
         dim = Math.min(0.6f, baseDim + Math.max(0, Math.min(0.22f, (palette.brightest() - 0.45f) * 0.5f)));
-        if (aurora == null) return;
+        if (Build.VERSION.SDK_INT < 33 || aurora == null) return;
         aurora.setFloatUniform("speed", speed);
         aurora.setFloatUniform("dim", dim);
         palette.apply(aurora);
@@ -130,7 +133,7 @@ final class Scene {
     /** Moves the aurora to `seconds`: redraws the layer on the next draw, recomputes the glass's frosted aurora now. */
     void advance(float seconds) {
         time = seconds;
-        if (aurora == null) return;
+        if (Build.VERSION.SDK_INT < 33 || aurora == null) return;
         aurora.setFloatUniform("t", seconds);
         if (withGlass && (!imageFrost || !imageGlass)) {
             BitmapShader s = frost.render(seconds, speed, dim, palette.c, (float) w / h);
@@ -154,7 +157,7 @@ final class Scene {
     void setGlassImages(int[] from, int[] to) {
         imageGlass = true;
         glassMix = 0;
-        if (liquid == null) {           // no AGSL (Android 8 to 12): the bitmaps path reads small soft copies instead
+        if (Build.VERSION.SDK_INT < 33 || liquid == null) {           // no AGSL (Android 8 to 12): the bitmaps path reads small soft copies instead
             if (softPxA == null) softPxA = new int[SW * SH];
             if (softA == null) softA = Bitmap.createBitmap(SW, SH, Bitmap.Config.ARGB_8888);
             softShaderA = soften(from, Backdrop.GW, SOFT, SW, SH, softPxA, softA);
@@ -178,7 +181,7 @@ final class Scene {
 
     void setGlassMix(float t) {
         glassMix = Math.max(0, Math.min(1, t));
-        if (liquid != null) liquid.setFloatUniform("mixB", glassMix);
+        if (Build.VERSION.SDK_INT >= 33 && liquid != null) liquid.setFloatUniform("mixB", glassMix);
     }
 
     /** The liquid glass goes back to the frosted aurora. */
@@ -195,9 +198,7 @@ final class Scene {
     }
 
     private static BitmapShader linear(Bitmap b) {
-        BitmapShader s = new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-        s.setFilterMode(BitmapShader.FILTER_MODE_LINEAR);
-        return s;
+        return Frost.filter(new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP), BitmapShader.FILTER_MODE_LINEAR);
     }
 
     /**
@@ -235,7 +236,7 @@ final class Scene {
     void liquid(Canvas c, RectF r, float radius, int tint, float tintAlpha, float lift, float band, float refraction,
                 float specular, float alpha) {
         if (alpha <= 0.004f) return;
-        if (liquid == null) {
+        if (Build.VERSION.SDK_INT < 33 || liquid == null) {
             if (imageGlass && softShaderA != null) {
                 // Mapped by what the copy covers: 270 / 8 = 33.75 rows, of which the bitmap holds 33.
                 bitmapGlass(c, r, radius, softShaderA, Backdrop.GW / (float) SOFT, Backdrop.GH / (float) SOFT, softShaderB,
@@ -261,7 +262,7 @@ final class Scene {
     /** The glass now reads the blurred background image (Backdrop.FW × FH, ARGB). */
     void setFrost(int[] pixels) {
         imageFrost = true;
-        if (glass == null) {            // as above: a small soft copy for the bitmaps path (also mid-fade, every step)
+        if (Build.VERSION.SDK_INT < 33 || glass == null) {            // as above: a small soft copy for the bitmaps path (also mid-fade, every step)
             if (softPxFrost == null) softPxFrost = new int[SFW * SFH];
             if (softFrost == null) softFrost = Bitmap.createBitmap(SFW, SFH, Bitmap.Config.ARGB_8888);
             softShaderFrost = soften(pixels, Backdrop.FW, SOFT_FROST, SFW, SFH, softPxFrost, softFrost);
@@ -269,9 +270,7 @@ final class Scene {
         }
         if (frostImage == null) frostImage = Bitmap.createBitmap(Backdrop.FW, Backdrop.FH, Bitmap.Config.ARGB_8888);
         frostImage.setPixels(pixels, 0, Backdrop.FW, 0, 0, Backdrop.FW, Backdrop.FH);
-        BitmapShader s = new BitmapShader(frostImage, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-        s.setFilterMode(BitmapShader.FILTER_MODE_LINEAR);
-        glass.setInputShader("frost", s);
+        glass.setInputShader("frost", linear(frostImage));
         setFrostScale();
     }
 
@@ -297,12 +296,12 @@ final class Scene {
     void setOffset(float x, float y) {
         offX = x;
         offY = y;
-        if (glass != null) glass.setFloatUniform("offset", x, y);
-        if (liquid != null) liquid.setFloatUniform("offset", x, y);
+        if (Build.VERSION.SDK_INT >= 33 && glass != null) glass.setFloatUniform("offset", x, y);
+        if (Build.VERSION.SDK_INT >= 33 && liquid != null) liquid.setFloatUniform("offset", x, y);
     }
 
     private void setFrostScale() {
-        if (glass == null) return;
+        if (Build.VERSION.SDK_INT < 33 || glass == null) return;
         if (imageFrost) glass.setFloatUniform("frostScale", (float) Backdrop.FW / w, (float) Backdrop.FH / h);
         else glass.setFloatUniform("frostScale", (float) Frost.W / w, (float) Frost.H / h);
     }
@@ -339,7 +338,7 @@ final class Scene {
     /** Same, with an opacity (0 to 1) for the whole glass. */
     void glass(Canvas c, RectF r, float radius, int tint, float tintAlpha, int glow, float glowAlpha, float lift, float body, float alpha) {
         if (alpha <= 0.004f) return;
-        if (glass == null) {
+        if (Build.VERSION.SDK_INT < 33 || glass == null) {
             if (imageFrost && softShaderFrost != null) {
                 bitmapGlass(c, r, radius, softShaderFrost, Backdrop.FW / (float) SOFT_FROST, Backdrop.FH / (float) SOFT_FROST, null, 0,
                         tint, Math.max(0.35f, tintAlpha), lift, body, 1, alpha);

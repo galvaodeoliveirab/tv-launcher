@@ -153,12 +153,19 @@ final class Prefs {
 
     static void setTemperature(String v) { put("temperature", v); }
 
-    /** Picks per tab on the home screen: 3 up to Recs.MAX_CARDS (the default here). */
+    /** The Cinema batch is independent of the old three-to-six poster setting. */
     static int cards() {
+        if (cinema()) return Math.max(6, Math.min(CatalogPolicy.PAGE, sp().getInt("cinema_cards", CatalogPolicy.PAGE)));
         return Math.max(3, Math.min(Recs.MAX_CARDS, sp().getInt("cards", Recs.MAX_CARDS)));
     }
 
-    static void setCards(int n) { put("cards", n); }
+    static boolean flipClock() { return sp().getBoolean("flip_clock", false); }
+    static void setFlipClock(boolean value) { put("flip_clock", value); }
+
+    static boolean cinema() { return sp().getBoolean("cinema", true); }
+    static void setCinema(boolean value) { put("cinema", value); }
+
+    static void setCards(int n) { put(cinema() ? "cinema_cards" : "cards", n); }
 
     // MARK: - Picks from
 
@@ -241,6 +248,10 @@ final class Prefs {
     static Set<String> watchHidden() { return new HashSet<>(sp().getStringSet("watchHidden", new HashSet<>())); }
     static void setWatchHidden(Set<String> keys) { putQuietly("watchHidden", keys); }
 
+    /** Personal: the games put in the Apple Calendar from the Sports tab (ICloudCalendar uids): their bell is filled. */
+    static Set<String> calendarGames() { return new HashSet<>(sp().getStringSet("calendarGames", new HashSet<>())); }
+    static void setCalendarGames(Set<String> uids) { putQuietly("calendarGames", uids); }
+
     // MARK: - Widgets and coins
 
     static boolean weather() { return sp().getBoolean("weather", true); }
@@ -254,6 +265,13 @@ final class Prefs {
         sp().edit().putBoolean("nowPlaying", on).commit();
         version++;
     }
+
+    /** Personal: the record player was opened: it may read the media sessions (the Now Playing widget stays as it is). */
+    static boolean music() { return sp().getBoolean("music", false); }
+    static void setMusic(boolean on) { sp().edit().putBoolean("music", on).commit(); }
+    /** Personal: the record player's tile was put on the shelf once (taken off, it stays off). */
+    static boolean musicSeeded() { return sp().getBoolean("musicSeeded", false); }
+    static void setMusicSeeded() { sp().edit().putBoolean("musicSeeded", true).apply(); }
 
     // Personal: no quotes anywhere (home screen, drawer, screensaver); the drawer shows Devices in their place.
     static boolean quotes() { return false; }

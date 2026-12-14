@@ -105,7 +105,11 @@ final class Devices {
         notify(l);
         WORKER.execute(() -> {
             try (Adb adb = Adb.connect(app, 3000, null)) {
-                adb.shell(helper(app) + (connect ? " connect " : " disconnect ") + d.address);
+                String answer = adb.shell(helper(app) + (connect ? " connect " : " disconnect ") + d.address);
+                if (answer.contains("E\t")) {
+                    problem = Ui.tr("Bluetooth isn't available");
+                    return;
+                }
                 long until = SystemClock.elapsedRealtime() + SETTLE_MS;
                 while (SystemClock.elapsedRealtime() < until) {
                     SystemClock.sleep(1000);
@@ -145,7 +149,7 @@ final class Devices {
         if ("off".equals(error)) problem = Ui.tr("Bluetooth is off");
         else if (error != null) problem = Ui.tr("Bluetooth isn't available");
         else problem = "";
-        list = next;
+        list = error == null ? next : Collections.emptyList();
         mark();
     }
 

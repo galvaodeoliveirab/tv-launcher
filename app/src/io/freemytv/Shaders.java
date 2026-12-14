@@ -285,6 +285,7 @@ final class Shaders {
             return max;
         }
 
+        @android.annotation.TargetApi(33)
         void apply(RuntimeShader s) {
             s.setFloatUniform("c0", c[0], c[1], c[2]);
             s.setFloatUniform("c1", c[3], c[4], c[5]);

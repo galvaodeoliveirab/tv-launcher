@@ -19,7 +19,17 @@ import java.lang.reflect.Method;
 public final class BtHelper {
     private BtHelper() {}
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
+        try {
+            execute(args);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            // Some TV builds don't expose the adapter to the shell. Distinguish this from an empty device list.
+            System.out.println("E\tunavailable");
+        }
+    }
+
+    private static void execute(String[] args) throws ReflectiveOperationException {
+        if (android.os.Build.VERSION.SDK_INT < 33) return;
         try {
             // In a plain app_process, nobody has registered the Bluetooth service with the framework yet.
             Class<?> manager = Class.forName("android.os.BluetoothServiceManager");

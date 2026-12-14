@@ -17,6 +17,8 @@ esac
 
 if [ "$what" = all ] || [ "$what" = android ]; then
   ./build.sh
+  bash tools/test-core.sh
+  python3 -B -m unittest discover -s tests -b
 fi
 
 if [ "$what" = all ] || [ "$what" = web ]; then
@@ -32,7 +34,16 @@ if [ "$what" = all ] || [ "$what" = web ]; then
   python3 tizen/build.py --generic
 
   # webOS 3 and Tizen 3 run a Chromium from 2015 to 2017: web/ has to be ES5, in syntax...
-  for f in web/*.js webos/service/*.js; do npx --yes acorn@8.14.0 --ecma5 --silent "$f"; done
+  if [ "${npm_config_offline:-}" = true ] && [ "$(node -p 'process.versions.acorn')" = "8.14.0" ]; then
+    # Offline builds can use Node's copy when it is exactly the parser pinned by CI.
+    node --expose-internals -e '
+      const parser = require("internal/deps/acorn/acorn/dist/acorn");
+      for (const file of process.argv.slice(1)) {
+        parser.parse(require("fs").readFileSync(file, "utf8"), {ecmaVersion: 5, sourceFile: file});
+      }' web/*.js webos/service/*.js
+  else
+    for f in web/*.js webos/service/*.js; do npx --yes acorn@8.14.0 --ecma5 --silent "$f"; done
+  fi
   # ...and in what it calls. These parse fine but don't exist there (wrap a feature check in try, as strings.js does).
   if grep -nE '\.(includes|startsWith|endsWith|padStart|padEnd|repeat|find|findIndex|closest)\(|Object\.(assign|entries|values)\(|Array\.from\(|\bPromise\b|\bfetch\(|new (Map|Set|WeakMap)\b' web/*.js; then
     echo "web/ calls something older TVs don't have (above)." >&2

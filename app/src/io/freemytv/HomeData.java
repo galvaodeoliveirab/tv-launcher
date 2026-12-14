@@ -155,7 +155,8 @@ final class HomeData {
     volatile Weather weather = new Weather();
 
     private final SharedPreferences cache;
-    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    // A slow currency endpoint must not hold up the forecast.
+    private final ExecutorService io = Executors.newFixedThreadPool(2);
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<Listener> listeners = new ArrayList<>();
     private volatile boolean fetchingPrices, fetchingWeather;
@@ -189,7 +190,9 @@ final class HomeData {
                     if (pricesFailedAt == 0 && weatherFailedAt == 0) return;
                     pricesFailedAt = 0;
                     weatherFailedAt = 0;
-                    main.postDelayed(HomeData.this::refreshIfStale, 2000);
+                    main.postDelayed(() -> {
+                        if (!listeners.isEmpty()) refreshIfStale();
+                    }, 2000);
                 }
             });
         } catch (RuntimeException e) {
@@ -225,6 +228,7 @@ final class HomeData {
                         body = getPrices();
                     }
                     parsePrices(body);
+                    pricesFailedAt = 0;
                     pricesAt = System.currentTimeMillis();
                     cache.edit().putString("prices", body).putLong("pricesAt", pricesAt).apply();
                     notifyListeners();
@@ -243,7 +247,10 @@ final class HomeData {
                 try {
                     String place = weatherPlace();
                     String body = get(weatherUrl());
-                    weather = parseWeather(body);
+                    Weather forecast = parseWeather(body);
+                    if (!place.equals(weatherPlace())) return;
+                    weather = forecast;
+                    weatherFailedAt = 0;
                     weatherAt = System.currentTimeMillis();
                     weatherFor = place;
                     cache.edit().putString("weather", body).putLong("weatherAt", weatherAt).putString("weatherPlace", place)
@@ -385,7 +392,10 @@ final class HomeData {
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 byte[] buffer = new byte[8192];
                 int n;
-                while ((n = in.read(buffer)) > 0) out.write(buffer, 0, n);
+                while ((n = in.read(buffer)) > 0) {
+                    if (out.size() + n > 1024 * 1024) throw new IOException("Oversized data response");
+                    out.write(buffer, 0, n);
+                }
                 return out.toString(StandardCharsets.UTF_8.name());
             }
         } finally {

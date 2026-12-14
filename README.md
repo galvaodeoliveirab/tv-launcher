@@ -2,27 +2,44 @@
 
 <img src="docs/assets/icon-512.png" width="96" alt="">
 
-# Free My TV · versão personalizada
+# Free My TV · Mono Claro 1.4.4
 
-**Minha versão do launcher [Free My TV](https://github.com/simbasjungles/free-my-tv) para Google TV, ajustada para o meu uso numa TCL 65C6K (Android 14).**
+**Launcher para Google TV, adaptado para uma TCL com antena digital.**
 
 </div>
 
-## O que eu adicionei
+## Como navegar
 
-Todas as mudanças estão no ramo `personalizado` (o `main` acompanha o projeto original).
+- **Início** reúne o relógio, a data, o clima e os aplicativos em uma tela clara.
+- **Seta para cima** abre Explorar. A busca aceita voz, títulos, intervalos de datas, nomes do elenco, direção, gêneros e notas. A disponibilidade de trailers, notas e ofertas depende dos serviços configurados.
+- **Seta para baixo** abre a Central de controle. Em Entradas, escolha **TV ao vivo** para consultar os canais já sintonizados em uma TCL compatível.
 
-- **Nota do IMDb** em cada título, via OMDb (com o TMDB como alternativa), ao lado do nome quando ele cabe inteiro.
-- **6 sugestões por aba**, trocando de hora em hora de forma estável, e **"carregar mais 6"** ao passar do último card.
-- **Aba "Locadora"**: filmes para alugar ou comprar no digital. O OK abre um menu de ofertas com **preços por loja** (Watchmode) e leva direto ao app da loja.
-- **Card "Dispositivos"** na gaveta: lista os aparelhos Bluetooth pareados e conecta ou desconecta com o OK (o controle remoto fica oculto).
-- **Relógio fixo no horário de Brasília/Porto Alegre** (24 h) no canto superior direito, com os botões menores logo abaixo.
-- **Layout mais limpo**: uma única margem para a tela toda, prateleira com 6 apps maiores alinhada com as sugestões, espaçamentos de 40 px, cards que só abrem quando recebem o foco e sem as citações.
-- **Mais rápido**: pré-carregamento, montagem dos cards em paralelo e caches maiores.
+## TV ao vivo
+
+O guia usa a entrada de antena do Android e precisa da permissão de leitura `READ_TV_LISTINGS`. Sem a permissão ou sem uma entrada compatível, o atalho continua abrindo o aplicativo da TV. O launcher não inicia uma varredura. Os horários aparecem quando a TV fornece a programação.
+
+| Controle | No guia |
+| --- | --- |
+| ↑ e ↓ | Percorrer a lista sem abrir o sinal |
+| Números | Localizar um canal |
+| OK | Assistir em tela cheia |
+| → | Adicionar ou remover um favorito |
+| ← | Alternar entre todos e favoritos |
+| Segurar OK | Abrir pela TCL |
+
+Durante a transmissão, ↑ ou CH+ avança e ↓ ou CH− retrocede. OK ou Voltar encerra a reprodução e retorna ao guia.
 
 ## Como compilar
 
-As chaves de API (TMDB, OMDb, Watchmode) e a chave de assinatura ficam só na minha máquina (`config.properties` e `*.keystore` estão no `.gitignore`). Para compilar a sua: copie `config.example.properties` para `config.properties`, preencha as chaves e rode `./build.sh`.
+Use JDK 17 e o Android SDK com plataforma e Build Tools 35. Na raiz do projeto, copie `config.example.properties` para `config.properties` apenas se ainda não tiver configuração. Preencha localmente as opções dos serviços desejados. Mantenha a configuração, o APK personalizado e a chave de assinatura fora do Git.
+
+```sh
+bash tools/test-mono.sh
+python3 -B -m unittest discover -s tests -b
+./build.sh
+```
+
+Para atualizar uma instalação existente preservando os dados, use a mesma chave de assinatura. O código Android fica em `app/`. Este ramo contém o Mono Claro. A documentação abaixo dos créditos descreve o projeto original.
 
 ## Créditos
 

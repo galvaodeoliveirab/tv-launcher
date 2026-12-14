@@ -1,11 +1,22 @@
 package io.freemytv;
 
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Shader;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
 
 /**
  * The home screen background made from the recommendation's image, built once in the background:
@@ -79,6 +90,11 @@ final class Backdrop {
      * right, so it still reads as your photo. The glass and the drawer stay as they are.
      */
     static Backdrop make(Bitmap src, boolean forLight, boolean own) {
+        return make(src, forLight, own, null, false);
+    }
+
+    /** Personal: `save`: with forLight, the built card is also kept there, so load() has it back in a few milliseconds. */
+    static Backdrop make(Bitmap src, boolean forLight, boolean own, File save, boolean centerWide) {
         // Cropped to 16:9 at the source's resolution first, then filtered down (no step over 2×).
         Bitmap crop = center(src, (float) W / H);
         if (crop != src) src.recycle();
@@ -94,11 +110,14 @@ final class Backdrop {
             // Light design: everything comes from the photo without scrims.
             // The wide card is far wider than the photo: its strip comes off the bottom (under the card's text), not
             // half off the top.
-            Bitmap wide = card(out, WIDE_W, WIDE_H, 0);
+            // Team badges, unlike a film still, are drawn about the exact centre.
+            Bitmap wide = cut(out, WIDE_W, WIDE_H, centerWide ? .5f : 0);
             int[] frost = reduce(out, FW, FH, 3, 3);
             int[] light = whiten(frost.clone(), 0.82f);
             int[] glass = reduce(out, GW, GH, 2, 2);
             int[] lightGlass = whiten(glass.clone(), 0.74f);
+            if (save != null) save(save, wide, frost, glass);
+            wide = gpu(wide);
             int[] night = darken(frost.clone(), 0.76f);
             int[] nightGlass = darken(glass, 0.56f);
             if (own) {
@@ -192,13 +211,91 @@ final class Backdrop {
      * says where the cut goes: 0 keeps its top and takes the strip off the bottom, 0.5 takes half from each.
      */
     static Bitmap card(Bitmap full, int w, int h, float top) {
+        return gpu(cut(full, w, h, top));
+    }
+
+    /** The same, still in the process's memory (never `full` itself). */
+    static Bitmap cut(Bitmap full, int w, int h, float top) {
         float ratio = (float) w / h;
         int cw = Math.min(full.getWidth(), Math.round(full.getHeight() * ratio));
         int ch = Math.min(full.getHeight(), Math.round(cw / ratio));
         Bitmap b = Bitmap.createBitmap(full, (full.getWidth() - cw) / 2, Math.round((full.getHeight() - ch) * top), cw, ch);
         Bitmap out = Ui.downscale(b, w, h);
         if (b != full && b != out) b.recycle();
-        return out == full ? gpu(full.copy(Bitmap.Config.ARGB_8888, false)) : gpu(out);
+        return out == full ? full.copy(Bitmap.Config.ARGB_8888, false) : out;
+    }
+
+    // MARK: - Personal: built cards on disk (decoding and blurring again is most of the time a card stays gray)
+
+    /** Bump when the card's crop or the blurs change: what is saved is built again. */
+    private static final int SAVED = 0x464D5401;
+
+    /** The wide card (JPEG) and the two blurred versions (PNG: they are stretched over the screen, artifacts would show). */
+    private static void save(File f, Bitmap wide, int[] frost, int[] glass) {
+        File part = new File(f.getPath() + "." + Thread.currentThread().getId() + ".part");
+        //noinspection ResultOfMethodCallIgnored
+        f.getParentFile().mkdirs();
+        boolean ok = false;
+        try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(part)))) {
+            out.writeInt(SAVED);
+            out.writeInt(WIDE_W);
+            out.writeInt(WIDE_H);
+            write(out, wide, Bitmap.CompressFormat.JPEG, 94);
+            write(out, Bitmap.createBitmap(frost, FW, FH, Bitmap.Config.ARGB_8888), Bitmap.CompressFormat.PNG, 100);
+            write(out, Bitmap.createBitmap(glass, GW, GH, Bitmap.Config.ARGB_8888), Bitmap.CompressFormat.PNG, 100);
+            ok = true;
+        } catch (IOException e) {
+            AppLog.w("saving a card: " + e.getMessage());
+        }
+        if (!ok || !part.renameTo(f)) {
+            //noinspection ResultOfMethodCallIgnored
+            part.delete();
+        }
+    }
+
+    private static void write(DataOutputStream out, Bitmap b, Bitmap.CompressFormat format, int quality) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream(64 * 1024);
+        if (!b.compress(format, quality, bytes)) throw new IOException("not compressed");
+        out.writeInt(bytes.size());
+        bytes.writeTo(out);
+    }
+
+    /** The card saved by make(), or null (none, another screen size or unreadable: then it goes and is built again). */
+    static Backdrop load(File f) {
+        if (!f.exists()) return null;
+        try (DataInputStream in = new DataInputStream(new BufferedInputStream(new FileInputStream(f), 64 * 1024))) {
+            if (in.readInt() != SAVED || in.readInt() != WIDE_W || in.readInt() != WIDE_H) throw new IOException("another version");
+            Bitmap wide = read(in, f.length(), Bitmap.Config.HARDWARE);
+            int[] frost = pixels(read(in, f.length(), Bitmap.Config.ARGB_8888), FW, FH);
+            int[] glass = pixels(read(in, f.length(), Bitmap.Config.ARGB_8888), GW, GH);
+            return new Backdrop(null, frost, null, wide, whiten(frost.clone(), 0.82f), whiten(glass.clone(), 0.74f),
+                    darken(frost.clone(), 0.76f), darken(glass, 0.56f));
+        } catch (IOException | RuntimeException e) {
+            AppLog.w("saved card: " + e.getMessage());
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+            return null;
+        }
+    }
+
+    private static Bitmap read(DataInputStream in, long most, Bitmap.Config config) throws IOException {
+        int n = in.readInt();
+        if (n <= 0 || n > most) throw new IOException("cut off");
+        byte[] bytes = new byte[n];
+        in.readFully(bytes);
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inPreferredConfig = config;
+        Bitmap b = BitmapFactory.decodeByteArray(bytes, 0, n, opts);
+        if (b == null) throw new IOException("unreadable");
+        return b;
+    }
+
+    private static int[] pixels(Bitmap b, int w, int h) throws IOException {
+        if (b.getWidth() != w || b.getHeight() != h) throw new IOException("another size");
+        int[] px = new int[w * h];
+        b.getPixels(px, 0, w, 0, 0, w, h);
+        b.recycle();
+        return px;
     }
 
     /** The center of the image at that aspect ratio (the image itself when it already has it). */
