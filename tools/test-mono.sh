@@ -119,7 +119,28 @@ class MonoTest {
                         w.start<=i && w.end>i && w.end-w.start<=40, "result window");
             }
         }
-        require(w.select(130,160)==10 && w.label(160).equals("121–160 de "), "past 120");
+        w.select(19,20);
+        require(w.atRightEdge(20,true,false,0)==ResultWindow.Right.FETCH,"one press fetches");
+        require(w.atRightEdge(20,true,false,2)==ResultWindow.Right.STAY,"held key stops at network boundary");
+        require(w.atRightEdge(20,true,true,0)==ResultWindow.Right.STAY,"no double request");
+        require(w.atRightEdge(20,false,false,0)==ResultWindow.Right.STAY,"end of catalogue");
+        require(w.select(20,37)==20,"advance within partial page");
+        w.select(39,40);
+        require(w.select(40,79)==8 && w.start==32, "keep neighbours when advancing");
+        require(w.select(39,79)==7, "back one without changing the visible range");
+        require(w.select(31,79)==31 && w.atRightEdge(79,false,false,0)==ResultWindow.Right.LOADED, "back and forward offline");
+        require(w.select(130,160)+w.start==130, "past 120");
+        for (int n : new int[]{41,55,79,80,81,116,20000}) {
+            w.select(0,0);
+            for(int i=0;i<n;i++) {
+                int local=w.select(i,n);
+                require(local+w.start==i && (i<8 || local>=8), "continuous right");
+            }
+            for(int i=n-1;i>=0;i--) {
+                int local=w.select(i,n);
+                require(local+w.start==i && (i>=n-8 || w.end-i>8), "continuous left");
+            }
+        }
         System.out.println("Voice retry and confidence, alternative transcripts and search paging to 20,000 passed");
     }
     static void marks() {
@@ -221,14 +242,65 @@ class MonoTest {
         new TitleQuery("A Origem").readMore(()->false,(q,n)->{ throw new AssertionError("stale query"); });
         System.out.println("Title variants, ranking, cancellation and pagination passed");
     }
+    private static double luminance(int rgb) {
+        double total = 0;
+        for (int shift=16;shift>=0;shift-=8) {
+            double c = ((rgb >> shift) & 255)/255.0;
+            double linear = c <= .04045 ? c/12.92 : Math.pow((c+.055)/1.055,2.4);
+            total += linear * (shift==16 ? .2126 : shift==8 ? .7152 : .0722);
+        }
+        return total;
+    }
+    private static void contrast(int fg,int bg) {
+        double a=luminance(fg), b=luminance(bg);
+        require((Math.max(a,b)+.05)/(Math.min(a,b)+.05)>=4.5,"theme contrast");
+    }
+    private static void themes() {
+        for (boolean dark : new boolean[]{false,true}) {
+            LauncherPalette colors=LauncherPalette.of(dark);
+            require(colors.background==(dark ? 0xff000000 : 0xffffffff),"solid background");
+            for (int text : new int[]{colors.ink, colors.text, colors.muted})
+                for (int bg : new int[]{colors.background,colors.surface,colors.tile}) contrast(text,bg);
+            contrast(colors.onSelected,colors.selected);
+            contrast(colors.onSelected,colors.ink);
+        }
+        System.out.println("Light and dark backgrounds and 22 contrast checks passed");
+    }
     public static void main(String[] args) throws Exception {
+        themes();
+        java.util.List<String[]> offers=new java.util.ArrayList<>();
+        offers.add(new String[]{"A","Comprar","store",""});
+        require("".equals(BannerPolicy.match("primary","primary",null)),"primary service");
+        require("Comprar".equals(BannerPolicy.match("store",null,offers)),"paid film labelled");
+        require(BannerPolicy.match("other","primary",offers)==null,"no false association");
+        require(BannerPolicy.match("",null,offers)==null,"no empty package match");
+        offers.add(new String[]{"A","Assinatura","store",""});
+        require("".equals(BannerPolicy.match("store",null,offers)),"prefer included film");
+        System.out.println("5 home banner service checks passed");
         youtubeArt();
         marks();
         antenna();
         filters();
         titles();
         voiceAndPages();
-        require(Gallery.LEFT + (Gallery.VISIBLE-1)*Gallery.STEP + Gallery.WIDTH == Gallery.RIGHT,
+        for (int count=1; count<=80; count++) {
+            for (int pos=0; pos<count; pos++) {
+                int firstRow=AppRows.first(pos,count,0);
+                if (pos/5 < firstRow || pos/5 >= firstRow+3) throw new AssertionError("hidden focus");
+                for (int dir : new int[]{-1,1}) {
+                    int horizontal=AppRows.move(pos,count,dir,0), vertical=AppRows.move(pos,count,0,dir);
+                    if (horizontal/5!=pos/5 || horizontal<0 || horizontal>=count || vertical<0 || vertical>=count)
+                        throw new AssertionError("app bounds");
+                }
+            }
+        }
+        require(AppRows.move(4,12,1,0)==4 && AppRows.move(9,12,0,1)==11, "short row");
+        require(AppRows.move(5,10,0,-1)==0 && AppRows.move(8,10,0,1)==8, "grid limits");
+        require(Gallery.VIDEO_WIDTH * 9 == Gallery.VIDEO_HEIGHT * 16, "preview aspect");
+        require(Gallery.VIDEO_TOP >= 120 && Gallery.VIDEO_TOP + Gallery.VIDEO_HEIGHT <= Gallery.ROW_Y - 24, "preview clearance");
+        require(AppRows.WIDTH == Gallery.WIDTH && AppRows.HEIGHT == Gallery.HEIGHT
+                && Gallery.STEP - AppRows.WIDTH == 30 && Gallery.ROW_LEFT == 125, "shared five-card grid");
+        require(Gallery.ROW_LEFT + (Gallery.VISIBLE-1)*Gallery.STEP + Gallery.WIDTH == Gallery.ROW_RIGHT,
                 "no partial cards");
         for (int titles=1; titles<=2; titles++) {
             for (int paragraphs=0; paragraphs<=3; paragraphs++) {
@@ -276,7 +348,7 @@ class MonoTest {
     }
 }
 EOF
-"${JAVA_HOME:+$JAVA_HOME/bin/}javac" --release 8 -encoding UTF-8 -d "$classes" "$src"/{AirLineup,TitleQuery,VoicePolicy,ResultWindow,SearchSpec,MonoMask,Spring,Gallery,CardRail,CatalogPolicy,CatalogCache,ImdbIndex,ServicePolicy,ImageTransfers,ICloudCalendar}.java tests/LauncherTest.java "$classes/MonoTest.java"
+"${JAVA_HOME:+$JAVA_HOME/bin/}javac" --release 8 -encoding UTF-8 -d "$classes" "$src"/{BannerPolicy,LauncherPalette,AppRows,AirLineup,TitleLinks,TitleQuery,VoicePolicy,ResultWindow,SearchSpec,MonoMask,Spring,Gallery,CardRail,CatalogPolicy,CatalogCache,ImdbIndex,ServicePolicy,ImageTransfers,ICloudCalendar}.java tests/LauncherTest.java "$classes/MonoTest.java"
 "${JAVA_HOME:+$JAVA_HOME/bin/}java" -cp "$classes" io.freemytv.LauncherTest
 "${JAVA_HOME:+$JAVA_HOME/bin/}java" -cp "$classes" io.freemytv.MonoTest
 

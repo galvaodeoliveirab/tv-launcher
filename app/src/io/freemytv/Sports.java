@@ -94,7 +94,7 @@ final class Sports {
         {NBA, "NBA"},   // every game, not only some clubs'
     };
     private static final long TEAMS_EVERY = 24 * 3600_000L, SCHEDULE_EVERY = 3 * 3600_000L, GE_EVERY = 15 * 60_000L;
-    private static final long LIVE_EVERY = 90_000L, FAIL_WAIT = 5 * 60_000L;
+    private static final long LIVE_EVERY = 45_000L, FAIL_WAIT = 5 * 60_000L;
     private static final TimeZone BRT = TimeZone.getTimeZone("America/Sao_Paulo");
     private static final TimeZone ET = TimeZone.getTimeZone("America/New_York");   // ESPN's days
     /** Bump when the pictures change: their names carry it, so new ones are drawn. */
@@ -107,7 +107,7 @@ final class Sports {
 
     private static final class Event {
         String id, league, note = "", state = "pre", status = "", clock = "", homeScore = "", awayScore = "";
-        long start;
+        long start, verifiedAt;
         int period;
         Team home, away;
     }
@@ -134,20 +134,13 @@ final class Sports {
     private final List<GeMatch> geMatches = new ArrayList<>();          // io thread only
     private final List<FntMatch> fntMatches = new ArrayList<>();        // io thread only
     private final List<FntMatch> nbaMatches = new ArrayList<>();        // io thread only: 365scores' NBA games
-    private static final class Broadcasts {
-        final long at;
-        final List<String> names;
-        Broadcasts(long at, List<String> names) {
-            this.at = at;
-            this.names = names;
-        }
-    }
-
-    private final Map<Integer, Broadcasts> nbaTv = new HashMap<>();
+    private final CatalogCache broadcasts;
     private final Map<String, Team[]> art = Collections.synchronizedMap(new HashMap<>());   // image name → its two clubs
     private volatile List<Recs.Pick> list = new ArrayList<>();
     private volatile Set<String> serieA = new HashSet<>();
     private volatile boolean busy;
+    private boolean restored;
+    private final ExecutorService scheduleWorkers = Executors.newFixedThreadPool(2);
     private volatile long teamsAt, scheduleAt, geAt, liveAt, failedAt, crunchAt;
     /** NBA Brasil is live on YouTube now: its CrunchTime goes through every game on; another live shows the games its
      *  title names (crunchTitle, lower case); a classic game or the WNBA shows none of tonight's. */
@@ -157,6 +150,7 @@ final class Sports {
 
     Sports(Context c, Runnable changed) {
         context = c;
+        broadcasts = new CatalogCache(new File(c.getCacheDir(), "broadcasts"));
         this.changed = changed;
         prefs = c.getSharedPreferences("sports", Context.MODE_PRIVATE);
         serieA = new HashSet<>(prefs.getStringSet("serieA", new HashSet<>()));
@@ -172,9 +166,10 @@ final class Sports {
     void refreshIfStale() {
         if (busy) return;
         long now = System.currentTimeMillis();
-        if (failedAt != 0 && now - failedAt < FAIL_WAIT && now >= failedAt) return;
+        boolean retry = ServicePolicy.fresh(now, failedAt, FAIL_WAIT);
+        if (retry && (!liveDue(now) || ServicePolicy.fresh(now, liveAt, LIVE_EVERY))) return;
         boolean teams = serieA.isEmpty() || now - teamsAt > TEAMS_EVERY || now < teamsAt;
-        boolean schedule = teams || now - scheduleAt > SCHEDULE_EVERY || now < scheduleAt;
+        boolean schedule = !retry && (teams || !ServicePolicy.fresh(now, scheduleAt, SCHEDULE_EVERY));
         boolean ge = now - geAt > GE_EVERY || now < geAt;
         boolean live = liveDue(now) && (now - liveAt > LIVE_EVERY || now < liveAt);
         boolean crunch = nbaOn(now) && (now - crunchAt > CRUNCH_EVERY || now < crunchAt);
@@ -183,7 +178,11 @@ final class Sports {
         busy = true;
         io.execute(() -> {
             try {
-                if (teams) {
+                if (!restored) {
+                    restored = true;
+                    restoreSchedule();
+                }
+                if (teams && !retry) {
                     try {
                         fetchTeams();
                     } catch (Exception e) {
@@ -193,31 +192,41 @@ final class Sports {
                         AppLog.w("sports: clubs: " + e.getMessage());
                     }
                 }
-                if (schedule) fetchSchedule();
-                else if (live) fetchLive();
+                boolean refresh = schedule && (teams || !ServicePolicy.fresh(now, scheduleAt, SCHEDULE_EVERY));
+                if (live || livePending(now)) {
+                    long started = android.os.SystemClock.elapsedRealtime();
+                    fetchLive();
+                    publish();
+                    AppLog.w("sports live ms=" + (android.os.SystemClock.elapsedRealtime() - started));
+                }
+                if (refresh) {
+                    fetchSchedule();
+                    publish();
+                    saveSchedule();
+                }
                 if (crunch) fetchCrunch();
                 if (ge) {
                     fetchGe();
                     fetchFnt();
+                    publish();
                     fetchNbaTv();
                 }
-                failedAt = 0;
+                if (!retry) failedAt = 0;
             } catch (Exception e) {
                 failedAt = System.currentTimeMillis();
                 AppLog.w("sports: " + e.getMessage());
             } finally {
-                publish();
-                busy = false;
+                try { publish(); } finally { busy = false; }
             }
         });
     }
 
-    /** A game on now, or starting within 5 minutes, or that started less than 3 hours ago and isn't over. */
+    /** A game on now, or starting within 5 minutes, or that started less than 4 hours ago and isn't over. */
     private boolean liveDue(long now) {
         for (Recs.Pick p : list) if (p.live) return true;
         for (Recs.Pick p : list) {
             long start = p.startMs;
-            if (start - 5 * 60_000L < now && now < start + 3 * 3600_000L) return true;
+            if (ServicePolicy.nearGame(now, start)) return true;
         }
         return false;
     }
@@ -243,6 +252,7 @@ final class Sports {
             crunchLive = on;
             AppLog.w("sports: NBA Brasil " + (on ? "live: " + title : "not live"));
         } catch (Exception e) {
+            crunchLive = false;
             AppLog.w("sports: NBA Brasil: " + e.getMessage());
         }
         crunchAt = System.currentTimeMillis();
@@ -274,20 +284,112 @@ final class Sports {
         etDay.setTimeZone(ET);
         String[] nbaDays = new String[5];
         for (int d = 0; d < nbaDays.length; d++) nbaDays[d] = etDay.format(System.currentTimeMillis() + (d - 1) * 24 * 3600_000L);
+        long started = android.os.SystemClock.elapsedRealtime();
+        List<java.util.concurrent.Future<Map<String, Event>>> pages = new ArrayList<>();
         for (String[] league : LEAGUES) {
             for (String month : NBA.equals(league[0]) ? nbaDays : new String[] {thisMonth, nextMonth}) {
-                try {
-                    parseScoreboard(get(ESPN + path(league[0]) + "/scoreboard?limit=500&dates=" + month), league[0], found);
-                    ok++;
-                } catch (Exception e) {
-                    AppLog.w("sports: " + league[0] + " " + month + ": " + e.getMessage());
-                }
+                pages.add(scheduleWorkers.submit(() -> {
+                    Map<String, Event> page = new HashMap<>();
+                    parseScoreboard(get(ESPN + path(league[0]) + "/scoreboard?limit=500&dates=" + month), league[0], page);
+                    return page;
+                }));
+            }
+        }
+        for (java.util.concurrent.Future<Map<String, Event>> page : pages) {
+            try {
+                found.putAll(page.get());
+                ok++;
+            } catch (java.util.concurrent.ExecutionException e) {
+                AppLog.w("sports schedule: " + e.getCause().getClass().getSimpleName());
             }
         }
         if (ok == 0) throw new IOException("ESPN unreachable");
-        events.clear();
+        long now = System.currentTimeMillis();
+        if (ok == pages.size()) events.clear();
+        else events.values().removeIf(e -> e.start < now - 4 * 3600_000L);
         events.putAll(found);
-        scheduleAt = liveAt = System.currentTimeMillis();
+        scheduleAt = ok == pages.size() ? now : now - SCHEDULE_EVERY + FAIL_WAIT;
+        if (ok == pages.size()) liveAt = now;
+        AppLog.w("sports schedule pages=" + ok + "/" + pages.size() + " ms=" + (android.os.SystemClock.elapsedRealtime() - started));
+    }
+
+    // Only fixtures survive process death. No live flags, scores, clocks or broadcast links are serialized.
+    private android.util.AtomicFile scheduleFile() {
+        return new android.util.AtomicFile(new File(context.getCacheDir(), "fixtures-v1.json"));
+    }
+
+    private static JSONArray teamData(Team t) {
+        return new JSONArray().put(t.id).put(t.name).put(t.full).put(t.abbr).put(t.color).put(t.logo == null ? "" : t.logo);
+    }
+
+    private static Team readTeam(JSONArray data) throws org.json.JSONException {
+        Team t = new Team();
+        t.id = data.getString(0);
+        t.name = data.getString(1);
+        t.full = data.getString(2);
+        t.abbr = data.getString(3);
+        t.color = data.getInt(4);
+        t.logo = data.getString(5);
+        return t;
+    }
+
+    private void saveSchedule() {
+        android.util.AtomicFile file = scheduleFile();
+        FileOutputStream out = null;
+        try {
+            long now = System.currentTimeMillis();
+            JSONArray rows = new JSONArray();
+            for (Event e : events.values()) {
+                if ("post".equals(e.state) || e.start < now - 4 * 3600_000L) continue;
+                rows.put(new JSONArray().put(e.id).put(e.league).put(e.start).put(e.note).put(teamData(e.home)).put(teamData(e.away)));
+            }
+            if (rows.length() == 0) return;
+            byte[] data = new JSONArray().put(scheduleAt).put(rows).toString().getBytes("UTF-8");
+            if (data.length > 1024 * 1024) return;
+            out = file.startWrite();
+            out.write(data);
+            file.finishWrite(out);
+        } catch (IOException e) {
+            if (out != null) file.failWrite(out);
+            AppLog.w("sports: unable to cache schedule");
+        }
+    }
+
+    private void restoreSchedule() {
+        android.util.AtomicFile file = scheduleFile();
+        if (!file.getBaseFile().exists() || file.getBaseFile().length() > 1024 * 1024) return;
+        try {
+            long now = System.currentTimeMillis();
+            JSONArray data = new JSONArray(new String(file.readFully(), "UTF-8"));
+            long at = data.getLong(0);
+            if (!ServicePolicy.fresh(now, at, SCHEDULE_EVERY)) return;
+            JSONArray rows = data.getJSONArray(1);
+            Map<String, Event> saved = new HashMap<>();
+            for (int i = 0; i < rows.length(); i++) {
+                JSONArray row = rows.getJSONArray(i);
+                Event e = new Event();
+                e.id = row.getString(0);
+                e.league = row.getString(1);
+                e.start = row.getLong(2);
+                e.note = row.getString(3);
+                e.home = readTeam(row.getJSONArray(4));
+                e.away = readTeam(row.getJSONArray(5));
+                if (e.start >= now - 4 * 3600_000L) saved.put(e.id, e);
+            }
+            if (saved.isEmpty()) return;
+            events.putAll(saved);
+            scheduleAt = at;
+            publish();
+            AppLog.w("sports schedule disk games=" + saved.size() + " ms=" + (System.currentTimeMillis() - now));
+        } catch (Exception e) {
+            AppLog.w("sports: unreadable schedule");
+        }
+    }
+
+    private boolean livePending(long now) {
+        if (liveAt != 0) return false;
+        for (Event e : events.values()) if (ServicePolicy.nearGame(now, e.start)) return true;
+        return false;
     }
 
     /** Today's scoreboard of each competition with a game on now (score and minute). */
@@ -297,13 +399,17 @@ final class Sports {
         SimpleDateFormat day = new SimpleDateFormat("yyyyMMdd", Locale.ROOT);
         day.setTimeZone(ET);
         for (Event e : events.values()) {
-            boolean on = "in".equals(e.state) || (!"post".equals(e.state) && e.start - 5 * 60_000L < now && now < e.start + 3 * 3600_000L);
+            boolean on = "in".equals(e.state) || (!"post".equals(e.state) && ServicePolicy.nearGame(now, e.start));
             if (on) asks.add(e.league + "|" + day.format(e.start));
         }
         Map<String, Event> found = new HashMap<>();
         for (String ask : asks) {
             String[] parts = ask.split("\\|");
-            parseScoreboard(get(ESPN + path(parts[0]) + "/scoreboard?dates=" + parts[1]), parts[0], found);
+            try {
+                parseScoreboard(get(ESPN + path(parts[0]) + "/scoreboard?dates=" + parts[1]), parts[0], found);
+            } catch (Exception e) {
+                AppLog.w("sports live: " + parts[0] + " " + e.getClass().getSimpleName());
+            }
         }
         events.putAll(found);
         liveAt = System.currentTimeMillis();
@@ -326,6 +432,7 @@ final class Sports {
             JSONArray cs = comp.getJSONArray("competitors");
             if (cs.length() != 2) continue;
             Event e = new Event();
+            e.verifiedAt = System.currentTimeMillis();
             for (int c = 0; c < 2; c++) {
                 JSONObject side = cs.getJSONObject(c);
                 JSONObject t = side.getJSONObject("team");
@@ -478,28 +585,25 @@ final class Sports {
                 m.away = g.optJSONObject("awayCompetitor") == null ? "" : g.getJSONObject("awayCompetitor").optString("name");
                 int id = g.optInt("id");
                 if (g.optBoolean("hasTVNetworks") && m.start > now - 4 * 3600_000L) {
-                    Broadcasts cached = nbaTv.get(id);
-                    if (cached == null || !ServicePolicy.fresh(now, cached.at, 3600_000L)) {
-                        List<String> names = new ArrayList<>();
-                        try {
+                    try {
+                        String data = broadcasts.get("nba-br-" + id, 3600_000L, () -> {
                             JSONObject game = new JSONObject(get(S365 + "game/?" + S365_ASK + "&gameId=" + id)).getJSONObject("game");
                             JSONArray tv = game.optJSONArray("tvNetworks");
+                            JSONArray names = new JSONArray();
                             for (int t = 0; tv != null && t < tv.length(); t++) {
                                 JSONObject n = tv.getJSONObject(t);
-                                if (n.optInt("countryId", 21) == 21) names.add(n.optString("name"));
+                                if (n.optInt("countryId", 21) == 21) names.put(n.optString("name"));
                             }
-                            cached = new Broadcasts(now, names);
-                            nbaTv.put(id, cached);
-                        } catch (Exception ex) {
-                            AppLog.w("sports: 365 game " + id + ": " + ex.getMessage());
-                        }
-                    }
-                    if (cached != null) {
-                        for (String name : cached.names) {
-                            String n = norm(name);
-                            Watch w = watch(n.contains("youtube") ? "NBA Brasil" : pretty(name), null);
+                            return names.toString();
+                        });
+                        JSONArray names = new JSONArray(data);
+                        for (int t = 0; t < names.length(); t++) {
+                            String name = names.getString(t);
+                            Watch w = watch(norm(name).contains("youtube") ? "NBA Brasil" : pretty(name), null);
                             if (w != null && !hasWatch(m.watch, w)) m.watch.add(w);
                         }
+                    } catch (Exception ex) {
+                        AppLog.w("sports: 365 game " + id + ": " + ex.getClass().getSimpleName());
                     }
                 }
                 if (!m.home.isEmpty() && !m.away.isEmpty()) found.add(m);
@@ -816,7 +920,7 @@ final class Sports {
         List<Event> next = new ArrayList<>();
         for (Event e : events.values()) {
             if ("post".equals(e.state)) continue;
-            if (e.start < now - 4 * 3600_000L) continue;   // stale: never marked as over
+            if (e.start <= now - 4 * 3600_000L) continue;   // stale: never marked as over
             next.add(e);
         }
         Collections.sort(next, (a, b) -> a.start != b.start ? Long.compare(a.start, b.start) : a.id.compareTo(b.id));
@@ -838,7 +942,7 @@ final class Sports {
         }
         String title = home + " x " + away;
         boolean nba = NBA.equals(e.league);
-        boolean live = "in".equals(e.state) || e.status.contains("HALFTIME");
+        boolean live = ServicePolicy.liveScore(now, e.verifiedAt, e.state, e.status);
         String when = whenText(e.start, now);
         String pill, shorter = null, shortest = null;   // the label, then what a narrow card shows when it doesn't fit
         if (live && nba) {
@@ -868,9 +972,8 @@ final class Sports {
                 shorter = score + at;
                 shortest = score;
             }
-        } else if (now >= e.start && now < e.start + 3 * 3600_000L) {
-            pill = "AO VIVO";   // ESPN hasn't caught up yet
-            live = true;
+        } else if (now >= e.start && ServicePolicy.nearGame(now, e.start)) {
+            pill = "A confirmar";
         } else {
             pill = when;
         }
@@ -989,10 +1092,33 @@ final class Sports {
         if (awayLogo != null) awayLogo.recycle();
     }
 
+    // Cinema needs only a centred strip. Avoid encoding a full screen PNG just to decode and crop it.
+    Bitmap gameStrip(Recs.Pick p, int width, int height) throws IOException {
+        Team[] teams = art.get(p.backdrop);
+        if (teams == null) throw new IOException("Unknown game");
+        Bitmap home = logo(teams[0]), away = logo(teams[1]);
+        try {
+            Bitmap out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(out);
+            float scale = width / 1920f;
+            canvas.translate(0, (height - 1080 * scale) / 2);
+            canvas.scale(scale, scale);
+            paintWide(canvas, teams, home, away);
+            return out;
+        } finally {
+            if (home != null) home.recycle();
+            if (away != null) away.recycle();
+        }
+    }
+
     private Bitmap drawWide(Team[] t, Bitmap a, Bitmap b) {
+        Bitmap out = Bitmap.createBitmap(1920, 1080, Bitmap.Config.ARGB_8888);
+        paintWide(new Canvas(out), t, a, b);
+        return out;
+    }
+
+    private void paintWide(Canvas c, Team[] t, Bitmap a, Bitmap b) {
         int w = 1920, h = 1080;
-        Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(out);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         // The two colours meet on a slanted line; darker towards the edges.
         p.setShader(new LinearGradient(0, 0, w, 0, new int[] {shade(t[0].color, 0.55f), t[0].color, t[0].color,
@@ -1008,7 +1134,6 @@ final class Sports {
         drawLogo(c, a, t[0], w * 0.30f, cy, size);
         drawLogo(c, b, t[1], w * 0.70f, cy, size);
         versus(c, w / 2f, cy, 110);
-        return out;
     }
 
     private Bitmap drawPoster(Team[] t, Bitmap a, Bitmap b) {
@@ -1069,23 +1194,27 @@ final class Sports {
         c.drawText("×", cx, cy + size * 0.33f, p);
     }
 
-    /** The club's logo, kept on disk once downloaded. */
+    private final ImageTransfers logoTransfers = new ImageTransfers();
+
+    /** One download per crest, even when the featured card and the row arrive together. */
     private Bitmap logo(Team t) {
         if (t.logo == null || t.logo.isEmpty()) return null;
         File dir = new File(context.getCacheDir(), "sportlogos");
         File f = new File(dir, t.id + (t.logo.contains("-dark/") ? "_dark" : "") + ".png");
         try {
-            if (!f.exists()) {
-                //noinspection ResultOfMethodCallIgnored
+            logoTransfers.fetch(f, () -> {
+                if (f.isFile()) return;
                 dir.mkdirs();
                 byte[] bytes = getBytes(t.logo);
                 File part = new File(f.getPath() + "." + Thread.currentThread().getId() + ".part");
                 try (FileOutputStream out = new FileOutputStream(part)) {
                     out.write(bytes);
                 }
-                if (!part.renameTo(f)) return null;
-            }
-            return BitmapFactory.decodeFile(f.getPath());
+                if (!part.renameTo(f)) part.delete();
+            });
+            Bitmap result = BitmapFactory.decodeFile(f.getPath());
+            if (result == null) f.delete();
+            return result;
         } catch (IOException | RuntimeException | OutOfMemoryError e) {
             AppLog.w("sports: logo " + t.name + ": " + e.getMessage());
             return null;
@@ -1176,8 +1305,8 @@ final class Sports {
 
     private static byte[] getBytes(String url) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-        c.setConnectTimeout(8000);
-        c.setReadTimeout(20000);
+        c.setConnectTimeout(5000);
+        c.setReadTimeout(8000);
         c.setRequestProperty("User-Agent", UA);
         try {
             int code = c.getResponseCode();
@@ -1186,7 +1315,10 @@ final class Sports {
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 byte[] buf = new byte[16384];
                 int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                while ((n = in.read(buf)) > 0) {
+                    if (out.size() + n > 8 * 1024 * 1024) throw new IOException("Oversized response");
+                    out.write(buf, 0, n);
+                }
                 return out.toByteArray();
             }
         } finally {

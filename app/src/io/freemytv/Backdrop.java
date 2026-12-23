@@ -80,6 +80,11 @@ final class Backdrop {
         nightImage = nightBg == null ? null : Bitmap.createBitmap(nightBg, bw, bh, Bitmap.Config.ARGB_8888);
     }
 
+    // Cinema draws on paper and never samples a frosted background for game cards.
+    static Backdrop gameStrip(Bitmap strip) {
+        return new Backdrop(null, null, null, gpu(strip), null, null, null, null);
+    }
+
     static Backdrop make(Bitmap src, boolean forLight) {
         return make(src, forLight, false);
     }

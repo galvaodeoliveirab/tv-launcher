@@ -17,6 +17,19 @@ public final class LauncherTest {
         checks++;
     }
 
+    private static void titleLinks() {
+        String prime = "https://app.primevideo.com/detail?";
+        check(TitleLinks.primeDetail(prime + "gti=abc"), "Prime title");
+        check(TitleLinks.primeDetail(prime + "ref=test&gti=abc%3A123"), "Prime extra fields");
+        check(!TitleLinks.primeDetail(prime + "gti="), "empty title");
+        check(!TitleLinks.primeDetail(prime + "othergti=abc"), "similar parameter");
+        check(!TitleLinks.primeDetail("https://example.org/detail?gti=x"), "different service");
+        check(!TitleLinks.primeDetail(null) && !TitleLinks.primeDetail("bad url"), "missing or invalid link");
+        check(TitleLinks.serviceName("appletv+").equals("apple tv"), "Apple subscription");
+        check(TitleLinks.serviceName("amazon prime").equals("prime video"), "Prime subscription");
+        check(TitleLinks.serviceName("apple tv channel").equals("apple tv channel"), "keep channels separate");
+    }
+
     private static void navigation() {
         CardRail rail = new CardRail(5);
         rail.remember(4, 1, "movie:3");
@@ -134,6 +147,19 @@ public final class LauncherTest {
         for (String header : new String[]{null, "bad", "0", "-1", "9223372036854775807"}) {
             check(ServicePolicy.retryDelay(header, 99) == 99, "invalid retry");
         }
+        long at = 1_000_000_000L;
+        check(ServicePolicy.liveScore(at, at - 45_000, "in", ""), "live score");
+        check(!ServicePolicy.liveScore(at, 0, "in", ""), "restored fixture has no score");
+        check(!ServicePolicy.liveScore(at, at - 120_000, "in", ""), "stale score");
+        check(!ServicePolicy.liveScore(at, at, "pre", ""), "kickoff alone is insufficient");
+        check(!ServicePolicy.liveScore(at, at, "post", "HALFTIME"), "finished game");
+        check(ServicePolicy.liveScore(at, at, "in", "HALFTIME"), "halftime");
+        check(ServicePolicy.nearGame(at, at + 300_000), "five minutes to kickoff");
+        check(!ServicePolicy.nearGame(at, at + 301_000), "future game");
+        check(!ServicePolicy.nearGame(at, at - 4*3600_000L), "finished window");
+        check(ServicePolicy.offerLifetime(true, false) == 24 * 3600_000L, "all prices expire daily");
+        check(ServicePolicy.offerLifetime(false, true) == 6 * 3600_000L, "empty response expires early");
+        check(ServicePolicy.offerLifetime(false, false) == 7 * 24 * 3600_000L, "stable subscription");
         check(!ServicePolicy.fresh(100, 101, 20), "clock moved backwards");
         check(!ServicePolicy.fresh(100, 0, 300), "missing cache");
         check(ServicePolicy.fresh(100, 99, 2), "valid cache");
@@ -213,6 +239,7 @@ public final class LauncherTest {
     }
 
     public static void main(String[] args) throws Exception {
+        titleLinks();
         navigation();
         catalogue();
         officialRatings();

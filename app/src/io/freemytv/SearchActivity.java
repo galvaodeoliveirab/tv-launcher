@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -29,9 +28,6 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -43,10 +39,12 @@ import java.util.concurrent.Executors;
  * that opens the app, plus its trailer (TrailerActivity).
  */
 public final class SearchActivity extends Activity {
-    private static final int INK = 0xFF19191B, DIM = 0xFF656569, BG = 0xFFF8F8F8, CARD = 0xFFEAEAEC,
-            BODY = 0xFF363638, EMPTY = 0xFFE4E4E6, FOCUS_BG = INK, FOCUS_TEXT = Color.WHITE;
+    private LauncherPalette colors;
     private static final long TYPE_DELAY = 520, FOCUS_DELAY = 240;
-    private static final ExecutorService IMAGES = Executors.newFixedThreadPool(2);
+    private final ExecutorService images = Executors.newFixedThreadPool(
+            Ui.LEGACY || Runtime.getRuntime().availableProcessors() < 4 ? 2 : 4);
+    private long artStart;
+    private int artReady, artTarget;
     private static final LruCache<String, Bitmap> POSTERS = new LruCache<String, Bitmap>(12 * 1024 * 1024) {
         @Override protected int sizeOf(String key, Bitmap b) { return b.getByteCount(); }
     };
@@ -71,9 +69,8 @@ public final class SearchActivity extends Activity {
     private final TextView[] chips = new TextView[8];
     private LinearLayout head, tools;
     private View mic, lastFilter, lastCard;
-    private TextView previousPage, nextPage, next, apply;
+    private TextView apply;
     private final ResultWindow window = new ResultWindow();
-    private String resultSummary = "";
     private volatile int posterGeneration;
     private EditText speechTarget;
     private Runnable speechDone;
@@ -84,19 +81,20 @@ public final class SearchActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         Ui.init(this);
+        colors = LauncherPalette.of(HomeData.get(this).isNight(System.currentTimeMillis()));
         recs = Recs.get(this);
         session = new Discovery.Session(recs);
         k = Math.min(getResources().getDisplayMetrics().widthPixels / 1920f,
                 getResources().getDisplayMetrics().heightPixels / 1080f);
         LinearLayout root = vertical();
-        root.setBackgroundColor(BG);
+        root.setBackgroundColor(colors.background);
         root.setPadding(px(84), px(58), px(84), px(32));
         root.setClipChildren(false);
         root.setClipToPadding(false);
 
         head = new LinearLayout(this);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        TextView heading = text(58, INK, true);
+        TextView heading = text(58, colors.ink, true);
         heading.setText("Buscar");
         head.addView(heading, px(258), -2);
         field = entry("Título de filme ou série", () -> runSearch(true));
@@ -131,30 +129,19 @@ public final class SearchActivity extends Activity {
         lastFilter = chips[0];
         labels();
 
-        LinearLayout line = new LinearLayout(this);
-        line.setGravity(Gravity.CENTER_VERTICAL);
-        status = text(25, DIM, false);
+        status = text(25, colors.muted, false);
+        status.setGravity(Gravity.CENTER_VERTICAL);
         single(status);
-        line.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
-        previousPage = command("Anteriores", () -> jumpTo(window.start - ResultWindow.SIZE));
-        nextPage = command("Próximos", () -> jumpTo(window.end));
-        for (TextView t : new TextView[]{previousPage, nextPage}) {
-            t.setVisibility(View.GONE);
-            line.addView(t, offset(190, 58, 12, 0));
-        }
-        next = command("Ver mais", this::more);
-        next.setVisibility(View.GONE);
-        line.addView(next, offset(185, 58, 12, 0));
-        root.addView(line, offset(-1, 62, 0, 16));
+        root.addView(status, offset(-1, 62, 0, 16));
         row = new LinearLayout(this);
         rowScroll = rail(root, row, 384, 2);
-        title = text(46, INK, true);
+        title = text(46, colors.ink, true);
         single(title);
         root.addView(title, offset(-1, 62, 0, 6));
-        meta = text(26, DIM, true);
+        meta = text(26, colors.muted, true);
         single(meta);
         root.addView(meta, offset(-1, 38, 0, 3));
-        overview = text(27, BODY, false);
+        overview = text(27, colors.text, false);
         overview.setMaxLines(3);
         overview.setEllipsize(TextUtils.TruncateAt.END);
         overview.setLineSpacing(0, 1.08f);
@@ -215,17 +202,17 @@ public final class SearchActivity extends Activity {
         EditText t = new EditText(this);
         t.setSingleLine(true);
         t.setHint(hint);
-        t.setHintTextColor(DIM);
-        t.setTextColor(INK);
+        t.setHintTextColor(colors.muted);
+        t.setTextColor(colors.ink);
         t.setTypeface(Ui.regular);
         t.setTextSize(0, px(30));
         t.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         t.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         t.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(120)});
         t.setPadding(px(32), 0, px(32), 0);
-        t.setBackground(pill(CARD, px(40), 0));
+        t.setBackground(pill(colors.surface, px(40), 0));
         t.setShowSoftInputOnFocus(false);
-        t.setOnFocusChangeListener((v, has) -> v.setBackground(pill(has ? Color.WHITE : CARD, px(40), has ? INK : 0)));
+        t.setOnFocusChangeListener((v, has) -> v.setBackground(pill(has ? colors.background : colors.surface, px(40), has ? colors.ink : 0)));
         t.setOnClickListener(v -> {
             if (phoneKeyboard()) inputPad(t, submit);
             else keyboard(t, true);
@@ -264,16 +251,16 @@ public final class SearchActivity extends Activity {
         dialog.getWindow().setDimAmount(.45f);
         LinearLayout box = vertical();
         box.setPadding(px(40), px(34), px(40), px(40));
-        box.setBackground(pill(BG, px(38), 0));
-        TextView caption = text(25, DIM, true);
+        box.setBackground(pill(colors.background, px(38), 0));
+        TextView caption = text(25, colors.muted, true);
         caption.setText(date ? target.getHint() + "   ·   Ano, mês/ano ou dia/mês/ano" : target.getHint());
         box.addView(caption, offset(-1, 44, 0, 0));
-        TextView display = text(39, INK, true);
+        TextView display = text(39, colors.ink, true);
         single(display);
         display.setEllipsize(TextUtils.TruncateAt.START);
         display.setGravity(Gravity.CENTER_VERTICAL);
         display.setHint(date ? "2020" : "Digite com as setas e OK");
-        display.setHintTextColor(DIM);
+        display.setHintTextColor(colors.muted);
         display.setText(target.getText().toString());
         box.addView(display, offset(-1, 76, 0, 0));
 
@@ -362,21 +349,21 @@ public final class SearchActivity extends Activity {
     }
 
     private TextView command(String label, Runnable run) {
-        TextView b = text(27, INK, true);
+        TextView b = text(27, colors.ink, true);
         single(b);
         b.setGravity(Gravity.CENTER);
         b.setText(label);
         b.setFocusable(true);
-        b.setBackground(pill(CARD, px(40), 0));
+        b.setBackground(pill(colors.surface, px(40), 0));
         b.setOnFocusChangeListener((v, has) -> style(b, has));
         b.setOnClickListener(v -> run.run());
         return b;
     }
 
     private void style(TextView v, boolean has) {
-        v.setBackground(pill(has ? INK : v.isActivated() ? Color.WHITE : CARD, px(40),
+        v.setBackground(pill(has ? colors.ink : v.isActivated() ? colors.background : colors.surface, px(40),
                 has || !v.isActivated() ? 0 : 0xff929296));
-        v.setTextColor(has ? Color.WHITE : INK);
+        v.setTextColor(has ? colors.onSelected : colors.ink);
     }
 
     private void labels() {
@@ -406,16 +393,16 @@ public final class SearchActivity extends Activity {
     private View micButton() {
         FrameLayout b = new FrameLayout(this);
         b.setFocusable(true);
-        b.setBackground(pill(CARD, px(40), 0));
+        b.setBackground(pill(colors.surface, px(40), 0));
         ImageView icon = new ImageView(this);
         Bitmap mic = Symbols.get(this, "mic");
         if (mic != null) icon.setImageBitmap(mic);
-        icon.setColorFilter(INK);
+        icon.setColorFilter(colors.ink);
         icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
         b.addView(icon, new FrameLayout.LayoutParams(px(30), px(40), Gravity.CENTER));
         b.setOnFocusChangeListener((v, has) -> {
-            v.setBackground(pill(has ? FOCUS_BG : CARD, px(40), 0));
-            icon.setColorFilter(has ? FOCUS_TEXT : INK);
+            v.setBackground(pill(has ? colors.ink : colors.surface, px(40), 0));
+            icon.setColorFilter(has ? colors.onSelected : colors.ink);
             v.animate().scaleX(has ? 1.08f : 1f).scaleY(has ? 1.08f : 1f).setDuration(140);
         });
         b.setOnClickListener(v -> listen());
@@ -478,6 +465,7 @@ public final class SearchActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        linkRequest++;
         resumed = false;
         if (voice != null) voice.close();
         voice = null;
@@ -530,12 +518,12 @@ public final class SearchActivity extends Activity {
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setGravity(Gravity.CENTER_HORIZONTAL);
         panel.setPadding(px(20), px(20), px(20), px(18));
-        panel.setBackground(pill(CARD, px(24), 0));
+        panel.setBackground(pill(colors.surface, px(24), 0));
         panel.setElevation(px(8));
         ImageView image = new ImageView(this);
         image.setImageBitmap(qr);
         panel.addView(image, new LinearLayout.LayoutParams(n * cell, n * cell));
-        TextView caption = text(22, DIM, false);
+        TextView caption = text(22, colors.muted, false);
         caption.setText("Aponte a câmera para o código");
         caption.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -555,9 +543,9 @@ public final class SearchActivity extends Activity {
                 | android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN);
         LinearLayout box = vertical();
         box.setPadding(px(42), px(36), px(42), px(36));
-        box.setBackground(pill(BG, px(36), 0));
+        box.setBackground(pill(colors.background, px(36), 0));
         box.setTag(width);
-        TextView name = text(39, INK, true);
+        TextView name = text(39, colors.ink, true);
         name.setText(label);
         box.addView(name, offset(-1, 62, 0, 0));
         modal.setOnDismissListener(d -> {
@@ -598,7 +586,7 @@ public final class SearchActivity extends Activity {
     private void choose(String title, String[] items, int current, java.util.function.IntConsumer set) {
         LinearLayout box = sheet(title, 790);
         if (title.startsWith("IMDb")) {
-            TextView info = text(22, DIM, false);
+            TextView info = text(22, colors.muted, false);
             info.setText("Somente notas IMDb verificadas, em lotes de 20 títulos.\nInformation courtesy of IMDb (https://www.imdb.com). Used with permission.");
             box.addView(info);
         }
@@ -627,7 +615,7 @@ public final class SearchActivity extends Activity {
 
     private void dates() {
         LinearLayout box = sheet("Data de estreia", 860);
-        TextView help = text(24, DIM, false);
+        TextView help = text(24, colors.muted, false);
         help.setText("Use ano, mês/ano ou dia/mês/ano. Deixe um lado vazio para buscar sem limite nessa direção.");
         box.addView(help);
         LinearLayout pair = new LinearLayout(this);
@@ -673,7 +661,7 @@ public final class SearchActivity extends Activity {
     private void people(boolean directing) {
         LinearLayout box = sheet(directing ? "Direção" : "Elenco", 1000);
         android.app.Dialog owner = modal;
-        TextView hint = text(24, DIM, false);
+        TextView hint = text(24, colors.muted, false);
         hint.setText(directing ? "Quem dirigiu o filme ou a série?" : "Qual ator ou atriz participa?");
         box.addView(hint);
         LinearLayout line = new LinearLayout(this);
@@ -749,10 +737,6 @@ public final class SearchActivity extends Activity {
         checked = unknown = errors = 0;
         posterGeneration++;
         window.select(0, 0);
-        previousPage.setVisibility(View.GONE);
-        nextPage.setVisibility(View.GONE);
-        resultSummary = "";
-        next.setVisibility(View.GONE);
         lastCard = null;
         results.clear();
         row.removeAllViews();
@@ -765,7 +749,10 @@ public final class SearchActivity extends Activity {
         keyboard(field, false);
         if (search != null) {
             if (busy) moveToFirst = moveFocus;
-            else if (moveFocus) focusResults();
+            else if (moveFocus && results.isEmpty() && more) {
+                moveToFirst = true;
+                more();
+            } else if (moveFocus) focusResults();
             return;
         }
         filters.text = field.getText().toString().trim();
@@ -784,10 +771,11 @@ public final class SearchActivity extends Activity {
         busy = true;
         int version = generation;
         Discovery cursor = search;
+        View edge = row.hasFocus() ? lastCard : null;
         status.setText(filters.scored() ? "Verificando as notas do IMDb…" : "Buscando no catálogo…");
         worker.execute(() -> {
             try {
-                Discovery.Page batch = cursor.next(() -> version == generation);
+                Discovery.Page batch = cursor.nextMatches(() -> version == generation);
                 handler.post(() -> {
                     if (version != generation || isDestroyed()) return;
                     busy = false;
@@ -795,20 +783,17 @@ public final class SearchActivity extends Activity {
                     checked += batch.checked;
                     unknown += batch.unknown;
                     errors += batch.errors;
+                    // New results follow the cards already seen, even if a later page has higher ratings.
+                    cursor.sort(batch.results, filters.order);
                     results.addAll(batch.results);
-                    cursor.sort(results, filters.order);
                     more = batch.more;
-                    boolean viaNext = next.hasFocus();
                     if (!batch.results.isEmpty()) {
-                        // Preserve a focused card if the user moved while a new batch was loading.
-                        Recs.Pick anchor = before == 0 ? results.get(0) :
-                                (viaNext ? batch.results.get(0) : shown);
-                        renderAt(results.indexOf(anchor), viaNext || row.hasFocus());
-                    } else if (viaNext && !more) {
-                        if (before > 0) focusResults();
-                        else lastFilter.requestFocus();
+                        boolean advance = edge != null && edge.hasFocus() && edge == lastCard;
+                        int position = before == 0 ? 0 : advance ? before : results.indexOf(shown);
+                        renderAt(position, row.hasFocus());
+                        if (before > 0) AppLog.w("search page: added=" + batch.results.size()
+                                + " position=" + (position + 1) + " advanced=" + advance);
                     }
-                    next.setVisibility(more ? View.VISIBLE : View.GONE);
                     String count = results.isEmpty() ? "Nenhum resultado" :
                             results.size() + (results.size() == 1 ? " título" : " títulos");
                     if (filters.scored()) count += "   ·   " + checked + (checked == 1 ? " verificado" : " verificados") +
@@ -816,10 +801,9 @@ public final class SearchActivity extends Activity {
                                     (filters.minimum == 0 ? " sem nota IMDb no fim" : " sem nota confirmada")) +
                             (batch.indexed ? "" : "   ·   apenas cache disponível") +
                             (errors > 0 ? "   ·   falha de conexão em " + errors : "");
-                    if (results.isEmpty()) count += more ? "   ·   Use Ver mais para continuar." : "   ·   Tente outros filtros.";
-                    else if (batch.results.isEmpty()) count += "   ·   Sem novos resultados neste lote";
-                    resultSummary = count;
-                    showRange();
+                    if (results.isEmpty()) count += more ? "   ·   Selecione Buscar para continuar." : "   ·   Tente outros filtros.";
+                    else if (batch.results.isEmpty()) count += "   ·   Sem novos resultados neste lote" + (more ? ". Pressione → para continuar." : "");
+                    status.setText((filters.weekly() ? "Em alta nesta semana   ·   " : "") + count);
                     if (moveToFirst && modal == null && pad == null && (voice == null || !voice.showing())) focusResults();
                     moveToFirst = false;
                 });
@@ -831,34 +815,19 @@ public final class SearchActivity extends Activity {
                     if (results.isEmpty()) {
                         search = null;
                         more = false;
-                        next.setVisibility(View.GONE);
                     }
                     status.setText(recs.throttled() ? "O TMDB pediu uma pausa. Aguarde e tente novamente." :
-                            "Não foi possível carregar o catálogo. Selecione " + (search == null ? "Buscar" : "Ver mais") + " para tentar novamente.");
+                            (search == null ? "Falha ao carregar o catálogo. Selecione Buscar para tentar novamente." :
+                                    "Falha ao carregar os próximos títulos. Pressione → no último para tentar novamente."));
                 });
             }
         });
     }
 
-    private void showRange() {
-        status.setText((filters.weekly() ? "Em alta nesta semana   ·   " : "") +
-                window.label(results.size()) + resultSummary);
-    }
-
-    private boolean pageFocused() {
-        return previousPage.hasFocus() || nextPage.hasFocus() || next.hasFocus();
-    }
-
-    private void jumpTo(int index) {
-        if (index < 0 || index >= results.size()) return;
-        renderAt(index, true);
-        if (!busy) showRange();
-    }
-
     private void focusResults() {
         if (lastCard != null && lastCard.getParent() == row) lastCard.requestFocus();
         else if (row.getChildCount() > 0) row.getChildAt(0).requestFocus();
-        else if (more && !busy) next.requestFocus();
+        else if (more && !busy) apply.requestFocus();
     }
 
     private void preview(Recs.Pick p) {
@@ -885,7 +854,7 @@ public final class SearchActivity extends Activity {
             String url = Recs.searchPoster(results.get(window.start + i));
             if (url != null) {
                 art.setTag(url);
-                loadPoster(url, art, (TextView)card.getChildAt(1));
+                loadPoster(url, art, (TextView)card.getChildAt(1), i);
             }
         }
         firstBound = start;
@@ -893,9 +862,14 @@ public final class SearchActivity extends Activity {
     }
 
     private void renderAt(int position, boolean focus) {
+        boolean advancing = window.end > 0 && position >= window.end;
         int local = window.select(position, results.size());
         posterGeneration++;
         firstBound = lastBound = 0;
+        artStart = android.os.SystemClock.elapsedRealtime();
+        artReady = artTarget = 0;
+        for (int i = 0; i < Math.min(8, window.end - window.start); i++)
+            if (Recs.searchPoster(results.get(window.start + i)) != null) artTarget++;
         lastCard = null;
         row.removeAllViews();
         rowScroll.scrollTo(0, 0);
@@ -906,13 +880,13 @@ public final class SearchActivity extends Activity {
             card.setFocusable(true);
             card.setClipToOutline(true);
             GradientDrawable bg = new GradientDrawable();
-            bg.setColor(EMPTY);
+            bg.setColor(colors.surface);
             bg.setCornerRadius(px(18));
             card.setBackground(bg);
             ImageView image = new ImageView(this);
             image.setScaleType(ImageView.ScaleType.CENTER_CROP);
             card.addView(image, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            TextView name = text(24, DIM, true);
+            TextView name = text(24, colors.muted, true);
             name.setText(p.title);
             name.setGravity(Gravity.CENTER);
             name.setPadding(px(16), 0, px(16), 0);
@@ -933,7 +907,7 @@ public final class SearchActivity extends Activity {
             row.addView(card, lp);
             card.setOnFocusChangeListener((v, has) -> {
                 v.animate().scaleX(has ? 1.08f : 1f).scaleY(has ? 1.08f : 1f).translationZ(has ? px(18) : 0).setDuration(160);
-                v.setForeground(has ? pill(0, px(18), INK) : null);
+                v.setForeground(has ? pill(0, px(18), colors.ink) : null);
                 if (has) {
                     lastCard = v;
                     bindNearby(index);
@@ -942,16 +916,17 @@ public final class SearchActivity extends Activity {
             });
             card.setOnClickListener(v -> enterActions());
         }
-        previousPage.setVisibility(window.start > 0 ? View.VISIBLE : View.GONE);
-        nextPage.setVisibility(window.end < results.size() ? View.VISIBLE : View.GONE);
         if (focus) {
             View card = row.getChildAt(local);
             card.requestFocus();
             row.post(() -> {
-                if (card.hasFocus() && card.getParent() == row) rowScroll.scrollTo(Math.max(0, card.getLeft() - px(20)), 0);
+                if (!card.hasFocus() || card.getParent() != row) return;
+                int x = advancing ? card.getRight() + px(20) - rowScroll.getWidth() : card.getLeft() - px(20);
+                rowScroll.scrollTo(Math.max(0, x), 0);
             });
         } else {
             bindNearby(local);
+            lastCard = row.getChildAt(local);
             if (shown != results.get(window.start + local)) preview(results.get(window.start + local));
         }
     }
@@ -996,8 +971,14 @@ public final class SearchActivity extends Activity {
                 show(p);
                 focusDetails.run();
             }));
-        } else if (p.where.isEmpty()) actions.addView(note("Não está disponível para assistir no Brasil."));
-        else for (String[] w : p.where) actions.addView(button(w[0] + "  ·  " + w[1], w[2].isEmpty() ? 0.55f : 1f, v -> open(w)));
+        } else if (p.where.isEmpty()) {
+            boolean checkMore = Recs.offersOn();
+            TextView status = note(checkMore ? "Procurando onde assistir…" : Ui.tr("No offers found on the services checked."));
+            actions.addView(status);
+            actions.addView(button(Ui.tr("Search on YouTube"), 1f, v -> searchYouTube(p, "")));
+            // Avoid spending Watchmode calls on cards passed while scrolling.
+            if (checkMore) handler.postDelayed(() -> checkStores(p, status), 900);
+        } else for (String[] w : p.where) actions.addView(button(w[0] + "  ·  " + w[1], w[2].isEmpty() ? 0.55f : 1f, v -> open(p, w)));
         actions.addView(button(recs.savedAction(p), 1f, v -> {
             Toast.makeText(this, recs.toggleSaved(p), Toast.LENGTH_SHORT).show();
             ((TextView) v).setText(recs.savedAction(p));
@@ -1011,6 +992,25 @@ public final class SearchActivity extends Activity {
         }
     }
 
+    private void checkStores(Recs.Pick p, TextView status) {
+        if (shown != p || status.getParent() != actions || isFinishing() || isDestroyed()) return;
+        recs.options(p, offers -> {
+            if (shown != p || status.getParent() != actions || isFinishing() || isDestroyed()) return;
+            if (offers == null || offers.isEmpty()) {
+                status.setText(Ui.tr("No offers found on the services checked."));
+                return;
+            }
+            // Keep the existing buttons and remote focus while inserting late results.
+            actions.removeView(status);
+            int index = 0;
+            for (Recs.Offer offer : offers) {
+                String label = offer.store + "  ·  " + offer.how;
+                if (!offer.prices.isEmpty()) label += "  ·  " + offer.prices;
+                actions.addView(button(label, offer.pkg == null ? 0.55f : 1f, v -> openTitle(p, offer, true)), index++);
+            }
+        });
+    }
+
     private void clearDetails() {
         shown = null;
         title.setText("");
@@ -1019,13 +1019,33 @@ public final class SearchActivity extends Activity {
         actions.removeAllViews();
     }
 
-    private void open(String[] w) {
-        if (w[2].isEmpty()) {
-            Toast.makeText(this, w[0] + " não tem app nesta TV.", Toast.LENGTH_SHORT).show();
+    private int linkRequest;
+
+    private void open(Recs.Pick p, String[] w) {
+        Recs.Offer offer = new Recs.Offer();
+        offer.store = w[0];
+        offer.how = w[1];
+        offer.pkg = w[2].isEmpty() ? null : w[2];
+        offer.url = w[3].isEmpty() ? null : w[3];
+        openTitle(p, offer, false);
+    }
+
+    private void openTitle(Recs.Pick p, Recs.Offer offer, boolean enriched) {
+        if (offer.pkg == null) {
+            Toast.makeText(this, Ui.trf("{store} has no app on this TV.", "store", offer.store), Toast.LENGTH_SHORT).show();
             return;
         }
-        HomeApps.Item it = HomeApps.app(w[2], w[0], w[3].isEmpty() ? null : w[3]);
-        if (!HomeApps.open(this, it, null)) Toast.makeText(this, "Não consegui abrir " + w[0] + ".", Toast.LENGTH_SHORT).show();
+        int request = ++linkRequest;
+        View source = getCurrentFocus();
+        recs.titleLink(p, offer, enriched, url -> {
+            if (!resumed || request != linkRequest || shown != p || source != getCurrentFocus() || isFinishing()) return;
+            HomeApps.Item it = HomeApps.app(offer.pkg, offer.store, url);
+            if (!HomeApps.open(this, it, null)) {
+                Toast.makeText(this, Ui.trf("Couldn't open {app}.", "app", offer.store), Toast.LENGTH_SHORT).show();
+            } else if (url == null) {
+                Toast.makeText(this, "Sem link direto agora: abrindo o " + offer.store + ".", Toast.LENGTH_SHORT).show();
+            }
+        });
     }
 
     private void trailer(Recs.Pick p) {
@@ -1034,15 +1054,19 @@ public final class SearchActivity extends Activity {
                 TrailerActivity.open(this, key, p.title);
                 return;
             }
-            String q = p.title + (p.year != null ? " " + p.year : "") + " trailer";
-            try {
-                startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,
-                        android.net.Uri.parse("https://www.youtube.com/results?search_query=" + android.net.Uri.encode(q)))
-                        .setPackage("com.google.android.youtube.tv").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
-            } catch (ActivityNotFoundException | SecurityException e) {
-                Toast.makeText(this, "Trailer não encontrado.", Toast.LENGTH_SHORT).show();
-            }
+            searchYouTube(p, " trailer");
         });
+    }
+
+    private void searchYouTube(Recs.Pick p, String suffix) {
+        String q = p.title + (TextUtils.isEmpty(p.year) ? "" : " " + p.year) + suffix;
+        try {
+            startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,
+                    android.net.Uri.parse("https://www.youtube.com/results?search_query=" + android.net.Uri.encode(q)))
+                    .setPackage("com.google.android.youtube.tv").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (ActivityNotFoundException | SecurityException e) {
+            Toast.makeText(this, "Não consegui abrir o YouTube.", Toast.LENGTH_SHORT).show();
+        }
     }
 
     // MARK: - Keys
@@ -1070,19 +1094,20 @@ public final class SearchActivity extends Activity {
                     keyboard(field, false);
                     return mic.requestFocus();
                 }
-                if (row.hasFocus() && row.getChildAt(row.getChildCount() - 1).hasFocus()) {
-                    if (window.end < results.size()) { jumpTo(window.end); return true; }
-                    if (more) return next.requestFocus();
+                if (row.hasFocus() && row.getChildCount() > 0 && row.getChildAt(row.getChildCount() - 1).hasFocus()) {
+                    ResultWindow.Right action = window.atRightEdge(results.size(), more, busy, e.getRepeatCount());
+                    if (action == ResultWindow.Right.LOADED) renderAt(window.end, true);
+                    else if (action == ResultWindow.Right.FETCH) more();
+                    return true;
                 }
             }
             if (code == KeyEvent.KEYCODE_DPAD_LEFT && row.hasFocus() && window.start > 0 && row.getChildAt(0).hasFocus()) {
-                jumpTo(window.start - 1);
+                renderAt(window.start - 1, true);
                 return true;
             }
             if (code == KeyEvent.KEYCODE_DPAD_UP) {
                 if (actions.hasFocus()) { focusResults(); return true; }
                 if (row.hasFocus()) return lastFilter.requestFocus();
-                if (pageFocused()) return lastFilter.requestFocus();
                 if (tools.hasFocus()) { lastFilter = getCurrentFocus(); return field.requestFocus(); }
             }
             if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
@@ -1092,16 +1117,10 @@ public final class SearchActivity extends Activity {
                 }
                 if (tools.hasFocus()) {
                     lastFilter = getCurrentFocus();
-                    if (lastFilter == chips[7] && !busy) {
-                        if (more) return next.requestFocus();
-                        if (nextPage.isShown()) return nextPage.requestFocus();
-                        if (previousPage.isShown()) return previousPage.requestFocus();
-                    }
                     if (busy) moveToFirst = true;
                     else focusResults();
                     return true;
                 }
-                if (pageFocused()) { focusResults(); return true; }
                 if (row.hasFocus()) { enterActions(); return true; }
             }
         }
@@ -1110,57 +1129,56 @@ public final class SearchActivity extends Activity {
 
     // MARK: - Helpers
 
-    private void loadPoster(String url, ImageView into, TextView name) {
+    private void showPoster(Bitmap bitmap, ImageView into, TextView name, int index) {
+        into.setImageBitmap(bitmap);
+        name.setVisibility(View.GONE);
+        if (index < 8 && ++artReady == artTarget)
+            AppLog.w("search row ready=" + artTarget + " ms=" + (android.os.SystemClock.elapsedRealtime() - artStart));
+    }
+
+    private void loadPoster(String url, ImageView into, TextView name, int index) {
         Bitmap cached = POSTERS.get(url);
         if (cached != null) {
-            into.setImageBitmap(cached);
-            name.setVisibility(View.GONE);
+            showPoster(cached, into, name, index);
             return;
         }
         int gen = posterGeneration;
-        IMAGES.execute(() -> {
-            if (gen != posterGeneration) return;
-            Bitmap b = null;
-            HttpURLConnection c = null;
+        images.execute(() -> {
+            if (gen != posterGeneration || Thread.currentThread().isInterrupted()) return;
             try {
-                c = (HttpURLConnection) new URL(url).openConnection();
-                c.setConnectTimeout(8000);
-                c.setReadTimeout(15000);
-                try (InputStream in = c.getInputStream()) {
-                    b = BitmapFactory.decodeStream(in);
+                Bitmap got = POSTERS.get(url);
+                if (got == null) {
+                    got = recs.searchArt(url, false);
+                    POSTERS.put(url, got);
                 }
+                Bitmap ready = got;
+                handler.post(() -> {
+                    if (gen != posterGeneration || isFinishing() || !url.equals(into.getTag()) || !into.isAttachedToWindow()) return;
+                    showPoster(ready, into, name, index);
+                });
             } catch (Exception | OutOfMemoryError e) {
                 AppLog.w("search poster: " + e.getClass().getSimpleName());
-            } finally {
-                if (c != null) c.disconnect();
             }
-            Bitmap got = b;
-            if (got != null) POSTERS.put(url, got);
-            handler.post(() -> {
-                if (got == null || gen != posterGeneration || isFinishing() || !url.equals(into.getTag()) || !into.isAttachedToWindow()) return;
-                into.setImageBitmap(got);
-                name.setVisibility(View.GONE);
-            });
         });
     }
 
     private TextView note(String s) {
-        TextView t = text(27, DIM, false);
+        TextView t = text(27, colors.muted, false);
         t.setText(s);
         t.setPadding(0, px(18), px(32), px(18));
         return t;
     }
 
     private TextView button(String label, float alpha, View.OnClickListener click) {
-        TextView b = text(26, INK, true);
+        TextView b = text(26, colors.ink, true);
         b.setText(label);
         b.setFocusable(true);
         b.setAlpha(alpha);
         b.setPadding(px(36), px(18), px(36), px(18));
-        b.setBackground(pill(CARD, px(36), 0));
+        b.setBackground(pill(colors.surface, px(36), 0));
         b.setOnFocusChangeListener((v, has) -> {
-            v.setBackground(pill(has ? FOCUS_BG : CARD, px(36), 0));
-            ((TextView) v).setTextColor(has ? FOCUS_TEXT : INK);
+            v.setBackground(pill(has ? colors.ink : colors.surface, px(36), 0));
+            ((TextView) v).setTextColor(has ? colors.onSelected : colors.ink);
             v.animate().scaleX(has ? 1.05f : 1f).scaleY(has ? 1.05f : 1f).setDuration(140);
         });
         b.setOnClickListener(click);
@@ -1197,6 +1215,7 @@ public final class SearchActivity extends Activity {
         closePhone();
         if (pad != null) pad.dismiss();
         if (modal != null) modal.dismiss();
+        images.shutdownNow();
         worker.shutdownNow();
         handler.removeCallbacksAndMessages(null);
         super.onDestroy();

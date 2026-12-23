@@ -302,8 +302,14 @@ final class Recs {
         }
     }
 
-    void addListener(Listener l) { if (!listeners.contains(l)) listeners.add(l); }
-    void removeListener(Listener l) { listeners.remove(l); }
+    void addListener(Listener l) {
+        if (!listeners.contains(l)) listeners.add(l);
+        visible = true;
+    }
+    void removeListener(Listener l) {
+        listeners.remove(l);
+        visible = !listeners.isEmpty();
+    }
 
     static boolean hasKey(Context c) {
         return !key().isEmpty();
@@ -384,6 +390,23 @@ final class Recs {
     }
 
     /** This hour's picks (the first is the featured one; the arrows switch to the others). */
+    /** Scan the resident catalogue, not just the first page. Prefer an included title. */
+    Pick bannerMovie(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return null;
+        Pick paid = null;
+        for (int i=0; i<2; i++) {
+            for (Pick p : i==0 ? picks : rentals) {
+                if (!p.detailed || !"movie".equals(p.kind) || p.backdrop == null ||
+                        p.title == null || p.title.trim().isEmpty()) continue;
+                String offer = BannerPolicy.match(pkg,p.pkg,p.where);
+                if (offer == null) continue;
+                if (offer.isEmpty()) return p;
+                if (paid == null) paid = p;
+            }
+        }
+        return paid;
+    }
+
     List<Pick> now() {
         return now(null);
     }
@@ -566,6 +589,7 @@ final class Recs {
     }
 
     private String posterName(Pick p) {
+        if (cinemaTiles && p.sport) return "strip-" + p.backdrop;
         return cinemaTiles && p.cinemaCard != null ? p.cinemaCard : p.poster;
     }
 
@@ -590,7 +614,7 @@ final class Recs {
         quick.execute(() -> {
             boolean shown = false;
             try {
-                shown = light && loadSaved(p, key);
+                shown = light && !(cinemaTiles && p.sport) && loadSaved(p, key);
             } finally {
                 if (shown) {
                     synchronized (images) { pending.remove(key); }
@@ -673,7 +697,16 @@ final class Recs {
 
     /** With a key: fetches the list if stale or the time of day (morning/afternoon/night) changed; then the details. */
     void refreshIfStale() {
-        if (!listeners.isEmpty()) sports.refreshIfStale();
+        if (!listeners.isEmpty()) {
+            if (!sportsStarted) {
+                sportsStarted = true;
+                main.postDelayed(() -> {
+                    if (visible) sports.refreshIfStale();
+                }, 1200);
+            } else sports.refreshIfStale();
+            if (!HomeApps.lowRam(context) && !ServicePolicy.fresh(System.currentTimeMillis(), searchWarmAt, 6 * CatalogPolicy.HOUR))
+                main.postDelayed(this::warmSearch, 5000);
+        }
         if (!hasKey(context) || fetching) return;
         if (light && !listeners.isEmpty()) ratings.ensureDataset();
         fetching = true;
@@ -1237,6 +1270,61 @@ final class Recs {
         return p.poster == null || p.poster.isEmpty() ? null : SEARCH_POSTERS + p.poster;
     }
 
+    // Public TMDB file paths are content-specific. Keep the search thumbnails separate from full scenes.
+    Bitmap searchArt(String url, boolean preload) throws IOException {
+        if (!url.startsWith(SEARCH_POSTERS + "/")) throw new IOException("Invalid poster");
+        String name = url.substring(SEARCH_POSTERS.length());
+        File large = posterFile(name);
+        File file = new File(new File(context.getCacheDir(), "search-art"), "p" + name.replace("/", ""));
+        long start = android.os.SystemClock.elapsedRealtime();
+        for (int pass = 0; pass < 2; pass++) {
+            File source = file.isFile() ? file : large.isFile() ? large : file;
+            boolean disk = source.isFile();
+            if (!disk) transfers.fetch(file, () -> {
+                if (!file.isFile()) fetchFile(file, (HttpURLConnection) new URL(url).openConnection());
+            });
+            if (preload) return null;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            if (source.equals(large)) opts.inSampleSize = 2;
+            Bitmap b = BitmapFactory.decodeFile(source.getPath(), opts);
+            if (b != null) {
+                touch(source);
+                AppLog.w("search art " + (disk ? "disk" : "network") + " ms=" + (android.os.SystemClock.elapsedRealtime() - start));
+                return b;
+            }
+            source.delete();
+        }
+        throw new IOException("Unreadable poster");
+    }
+
+    private volatile boolean visible;
+    private boolean sportsStarted;
+    private volatile long searchWarmAt;
+
+    private void warmSearch() {
+        long now = System.currentTimeMillis();
+        if (!visible || !hasKey(context) || ServicePolicy.fresh(now, searchWarmAt, 6 * CatalogPolicy.HOUR)) return;
+        searchWarmAt = now;
+        ahead.execute(() -> {
+            try {
+                Discovery.Page page = new Discovery(new Discovery.Session(this), new SearchSpec()).next(() -> visible);
+                int count = 0;
+                for (Pick p : page.results) {
+                    if (!visible || count == 8) break;
+                    String url = searchPoster(p);
+                    if (url == null) continue;
+                    searchArt(url, true);
+                    count++;
+                }
+                if (count < 8) searchWarmAt = 0;
+                AppLog.w("search ready: " + count);
+            } catch (Exception e) {
+                searchWarmAt = System.currentTimeMillis() - 6 * CatalogPolicy.HOUR + 5 * 60_000L;
+                AppLog.w("search preload: " + e.getClass().getSimpleName());
+            }
+        });
+    }
+
     /** Streaming first (the app on the TV, else just the name), then free with ads, then rent and buy (the stores). */
     private List<String[]> whereToWatch(JSONObject region, Pick p) throws org.json.JSONException {
         List<String[]> out = new ArrayList<>();
@@ -1255,7 +1343,7 @@ final class Recs {
                         shown = st[1];
                         if (installed(st[2])) pkg = st[2];
                     }
-                    if (shown.equals("YouTube")) link = "https://www.youtube.com/results?search_query=" + android.net.Uri.encode(p.title == null ? "" : p.title);
+                    if (shown.equals("YouTube")) link = youtubeSearch(p);
                 } else {
                     if (name.toLowerCase(Locale.ROOT).contains(" channel")) continue;   // sold inside another app
                     String[] sv = service(name, o.optInt("provider_id"));
@@ -1447,6 +1535,43 @@ final class Recs {
 
     // MARK: - Rentals' offers (personal: Watchmode, config.properties "watchmode_key")
 
+    static String youtubeSearch(Pick p) {
+        String year = p.year == null || p.year.isEmpty() ? "" : " " + p.year;
+        return "https://www.youtube.com/results?search_query=" + android.net.Uri.encode(p.title + year);
+    }
+
+    // Resolve only the selected service. Never substitute a different store or a paid offer for a subscription.
+    void titleLink(Pick p, Offer selected, boolean enriched, java.util.function.Consumer<String> done) {
+        interactive.execute(() -> {
+            String url = selected.url;
+            if (!enriched && offersOn()) {
+                try {
+                    List<Offer> one = new ArrayList<>();
+                    one.add(selected);
+                    addSources(one, offerSources(p));
+                    url = selected.url;
+                } catch (Exception e) {
+                    AppLog.w("title lookup: " + serviceError(e));
+                }
+            }
+            if (selected.pkg.startsWith("com.amazon.") && !TitleLinks.primeDetail(url)) {
+                String prime = sports.primeTitleLink(p);
+                if (prime != null) url = prime;
+            }
+            if (!accepts(selected.pkg, url)) url = null;
+            if (url == null && "com.google.android.youtube.tv".equals(selected.pkg)) url = youtubeSearch(p);
+            String result = url;
+            main.post(() -> done.accept(result));
+        });
+    }
+
+    private boolean accepts(String pkg, String url) {
+        if (url == null || !url.startsWith("https://")) return false;
+        android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                .addCategory(android.content.Intent.CATEGORY_BROWSABLE).setPackage(pkg);
+        return intent.resolveActivity(context.getPackageManager()) != null;
+    }
+
     /** Personal: one way to get a rental: a store, to rent or to buy, its qualities and prices, and the page that sells it. */
     static final class Offer {
         String store, pkg, url;
@@ -1466,8 +1591,7 @@ final class Recs {
         {"googleplay", "Google", "com.google.android.apps.tv.launcherx"},
     };
     private static final String[] FORMATS = {"SD", "HD", "4K"};
-    /** A rental's offers are asked again after a day (one call each; the free plan has 1,000 a month). */
-    private static final long OFFERS_EVERY = 24 * 3600_000L;
+
 
     static boolean offersOn() {
         return !Config.WATCHMODE_KEY.trim().isEmpty();
@@ -1483,7 +1607,7 @@ final class Recs {
             List<String[]> where = p.where;
             if (where == null || !ServicePolicy.fresh(System.currentTimeMillis(), p.whereAt, 30 * 60_000L)) {
                 try {
-                    JSONObject o = get("/" + p.kind + "/" + p.id + "?language=" + lang() + "&append_to_response=watch/providers");
+                    JSONObject o = cached("/" + p.kind + "/" + p.id + "?language=" + lang() + "&append_to_response=watch/providers", 30 * 60_000L);
                     String date = o.optString(p.kind.equals("movie") ? "release_date" : "first_air_date", "");
                     if (date.length() >= 4) p.year = date.substring(0, 4);
                     JSONObject wp = o.optJSONObject("watch/providers"), all = wp == null ? null : wp.optJSONObject("results");
@@ -1544,17 +1668,32 @@ final class Recs {
             String type = s.optString("type"), name = s.optString("name"), url = s.optString("web_url");
             if (!type.equals("sub") && !type.equals("free") || !url.startsWith("https://")) continue;
             String low = name.toLowerCase(Locale.ROOT);
-            if (low.contains("channel") || low.contains("(via")) continue;   // sold inside another app
-            String[] sv = service(name, low.startsWith("apple") ? 350 : 0);
-            if (sv == null) continue;
+            if (low.contains("channel") || low.contains("(via")) continue;
+            boolean pluto = low.startsWith("pluto");
+            String[] sv = service(TitleLinks.serviceName(low), low.startsWith("apple") ? 350 : 0);
+            if (!pluto && sv == null) continue;
+            String store = pluto ? "Pluto TV" : SERVICE_NAME.get(sv[1]);
+            String pkg = pluto ? "tv.pluto.android" : sv[2];
             String how = type.equals("sub") ? "Assinatura" : "Grátis";
+            Offer match = null;
             for (Offer o : out) {
-                if (o.url == null && o.store.equals(SERVICE_NAME.get(sv[1])) && o.how.startsWith(how)) o.url = url;
+                if (o.how.startsWith(how) && (store.equals(o.store) || pkg.equals(o.pkg))) {
+                    match = o;
+                    break;
+                }
             }
+            if (match == null) {
+                match = new Offer();
+                match.store = store;
+                match.pkg = installed(pkg) ? pkg : null;
+                match.how = how;
+                out.add(match);
+            }
+            match.url = url;
         }
     }
 
-    /** A subscription's page doesn't move: asked again after a week; a rental's prices, after OFFERS_EVERY. */
+    /** Upper bound for reusing a subscription link. */
     private static final long PAGES_EVERY = 7 * 24 * 3600_000L;
 
     private final Object offersLock = new Object();
@@ -1565,16 +1704,24 @@ final class Recs {
 
     private JSONArray readOffers(Pick p) throws IOException, org.json.JSONException {
         if (!offersOn() || p.id < 0) return new JSONArray();
-        String key = "wmr:" + p.kind + p.id, saved = cache.getString(key, null);
-        if (saved == null && p.kind.equals("movie")) saved = cache.getString("wmr:" + p.id, null);   // kept before series had theirs
+        String key = "wmr:" + REGION + ":" + p.kind + p.id, saved = cache.getString(key, null);
         int bar = saved == null ? -1 : saved.indexOf('|');
         JSONArray old = null;
         long now = System.currentTimeMillis();
         if (bar > 0) try {
             long savedAt = Long.parseLong(saved.substring(0, bar));
             old = new JSONArray(saved.substring(bar + 1));
-            if (ServicePolicy.fresh(now, savedAt, p.rental ? OFFERS_EVERY : PAGES_EVERY)) return old;
+            boolean paid = p.rental;
+            for (int i = 0; !paid && i < old.length(); i++) {
+                String type = old.getJSONObject(i).optString("type");
+                paid = type.equals("rent") || type.equals("buy");
+            }
+            if (ServicePolicy.fresh(now, savedAt, ServicePolicy.offerLifetime(paid, old.length() == 0))) return old;
+            // On network failure keep recent links, never quote expired prices.
+            if (!ServicePolicy.fresh(now, savedAt, PAGES_EVERY)) old = null;
+            else for (int i = 0; i < old.length(); i++) old.getJSONObject(i).remove("price");
         } catch (NumberFormatException | org.json.JSONException ignored) {
+            old = null;
             cache.edit().remove(key).apply();
         }
         if (now < linkRetryAt && linkRetryAt - now <= 24 * CatalogPolicy.HOUR) return old == null ? new JSONArray() : old;
@@ -1587,7 +1734,7 @@ final class Recs {
                 linkRetryAt = now + (quota ? 6 * 3600_000L : 10 * 60_000L);   // the month's calls are over, or the network
                 cache.edit().putLong("watchRetry", linkRetryAt).apply();
                 AppLog.w("watchmode: " + serviceError(e));
-                if (old != null) return old;   // yesterday's prices and pages beat none
+                if (old != null) return old;
                 return new JSONArray();
             }
             sources = new JSONArray();
@@ -1824,7 +1971,10 @@ final class Recs {
 
     private void renderGame(Pick p) throws IOException {
         File wide = imageFile(p);
-        transfers.fetch(wide, () -> sports.render(p, wide, posterFile(p)));
+        transfers.fetch(wide, () -> {
+            sports.render(p, wide, posterFile(p));
+            prune(wide.getParentFile());
+        });
     }
 
     private void download(Pick p) throws IOException {
@@ -1916,6 +2066,13 @@ final class Recs {
         final String key = backdropName(p);   // personal: the details may swap it while this one is being built
         File f = imageFile(key);
         try {
+            if (cinemaTiles && p.sport) {
+                long start = android.os.SystemClock.elapsedRealtime();
+                Backdrop game = Backdrop.gameStrip(sports.gameStrip(p, Backdrop.WIDE_W, Backdrop.WIDE_H));
+                if (cinemaTiles) put(key, game, true);
+                AppLog.w("sports art ms=" + (android.os.SystemClock.elapsedRealtime() - start));
+                return;
+            }
             download(p);
             if (!key.equals(backdropName(p))) return;
             long t0 = android.os.SystemClock.uptimeMillis();
@@ -1975,7 +2132,7 @@ final class Recs {
     }
 
     private String bestTrailer(Pick p, String language) throws Exception {
-        JSONArray videos = get("/" + p.kind + "/" + p.id + "/videos?language=" + language).optJSONArray("results");
+        JSONArray videos = cached("/" + p.kind + "/" + p.id + "/videos?language=" + language, 24 * CatalogPolicy.HOUR).optJSONArray("results");
         String best = null;
         int bestScore = -1;
         for (int i = 0; videos != null && i < videos.length(); i++) {
@@ -1997,7 +2154,7 @@ final class Recs {
         if (p == null || p.id <= 0 || p.kind == null) return;
         interactive.execute(() -> {
             try {
-                JSONObject o = get("/" + p.kind + "/" + p.id + "?language=" + lang());
+                JSONObject o = cached("/" + p.kind + "/" + p.id + "?language=" + lang(), 24 * CatalogPolicy.HOUR);
                 String ov = o.optString("overview", "").trim();
                 if (!ov.isEmpty() && !"null".equals(ov)) p.overview = ov;
                 String rd = o.optString(p.kind.equals("movie") ? "release_date" : "first_air_date", "");
@@ -2013,7 +2170,8 @@ final class Recs {
      * Personal: cards kept built: bounded to 18 so RAM stays lean on 2 GB TVs while keeping the current tab + others ready.
      */
     private int keep() {
-        if (cinemaTiles) return Ui.LEGACY ? 8 : 12;
+        // One lead per category, one app banner and up to two adjacent scenes.
+        if (cinemaTiles) return 8;
         int most = 1;
         for (int n : pages.values()) most = Math.max(most, n);
         return Math.min(18, Prefs.cards() * (most + 1) + 6);
@@ -2022,7 +2180,7 @@ final class Recs {
     /** Personal: posters kept (0.6 MB each): every tab's first cards and the ones around the focus. */
     private static final int KEEP_POSTERS = 40;
     /** Personal: a poster that isn't on disk yet is looked for again after this long (its download comes with the card's). */
-    private static final long POSTER_AGAIN = 60_000;
+    private static final long POSTER_AGAIN = 12_000;
 
     /** The poster at the narrow card's size from disk, or null (not downloaded yet or unreadable). */
     private Poster loadPoster(String name) {
@@ -2086,7 +2244,8 @@ final class Recs {
             Long asked = posterAsked.get(key);
             if ((asked != null && now - asked < POSTER_AGAIN) || !loadingPosters.add(key)) return null;
         }
-        quick.execute(() -> readPoster(p, key, false));
+        if (p.sport && cinemaTiles) ahead.execute(() -> readPoster(p, key, true));
+        else quick.execute(() -> readPoster(p, key, false));
         return null;
     }
 
@@ -2094,6 +2253,12 @@ final class Recs {
         boolean delegated = false;
         Poster poster = null;
         try {
+            if (p.sport && key.startsWith("strip-")) {
+                if (!key.equals(posterName(p))) return;
+                int width = Backdrop.TALL_W;
+                poster = new Poster(Backdrop.gpu(sports.gameStrip(p, width, width * Backdrop.WIDE_H / Backdrop.WIDE_W)));
+                return;
+            }
             if (fetch) {
                 if (!key.equals(posterName(p))) return;
                 fetchPoster(p);
@@ -2113,7 +2278,7 @@ final class Recs {
                     if (poster != null) {
                         posterAsked.remove(key);
                         posters.put(key, poster);
-                        while (posters.size() > KEEP_POSTERS) posters.remove(posters.keySet().iterator().next());
+                        while (posters.size() > (cinemaTiles && !Ui.LEGACY ? 60 : KEEP_POSTERS)) posters.remove(posters.keySet().iterator().next());
                     } else {
                         posterAsked.put(key, android.os.SystemClock.uptimeMillis());
                         if (posterAsked.size() > KEEP_POSTERS) posterAsked.remove(posterAsked.keySet().iterator().next());
@@ -2139,7 +2304,7 @@ final class Recs {
         }
     }
 
-    private static final int KEEP_FILES = 200;
+    private static final int KEEP_FILES = 400;
 
     private static final Map<File, Integer> pruneCounts = new HashMap<>();
     private static synchronized void prune(File dir) {
@@ -2153,12 +2318,13 @@ final class Recs {
             //noinspection ResultOfMethodCallIgnored
             if (parts[i].lastModified() < stale) parts[i].delete();
         }
-        // Personal: 160, not 60: four tabs with extra pages hold far more than 30 titles (a backdrop and a poster each).
+        // Separate budgets keep a long search from evicting the home screen.
         File[] files = dir.listFiles((d, name) -> !name.endsWith(".part"));
         if (files == null) return;
         long bytes = 0;
         for (File f : files) bytes += f.length();
-        long maxBytes = 64L * 1024 * 1024;
+        boolean search = "search-art".equals(dir.getName());
+        long maxBytes = (search ? 48L : 112L) * 1024 * 1024;
         if (files.length <= KEEP_FILES && bytes <= maxBytes) return;
         Map<File, Long> dates = new HashMap<>();
         for (File f : files) dates.put(f, f.lastModified());

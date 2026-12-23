@@ -14,7 +14,7 @@ import java.util.List;
 final class Cinema {
     static final float CY = 80;
     private static final float COLUMN = Gallery.COLUMN;
-    private static final int INK = Mono.INK, TEXT = 0xFF454545, MUTED = 0xFF595959;
+    private LauncherPalette colors = LauncherPalette.LIGHT;
     private final float k;
     private final Context context;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -38,24 +38,34 @@ final class Cinema {
     Cinema(Context context, float k) {
         this.context = context;
         this.k = k;
-        detailTitle = face(Ui.displayMedium, 61, INK);
+        detailTitle = face(Ui.displayMedium, 61, colors.ink);
         detailTitle.setLetterSpacing(-.032f);
-        title = face(Ui.displayMedium, 69, INK);
+        title = face(Ui.displayMedium, 69, colors.ink);
         title.setLetterSpacing(-.034f);
-        category = face(Ui.semibold, 21, MUTED);
+        category = face(Ui.semibold, 21, colors.muted);
         category.setLetterSpacing(.14f);
-        copy = face(Ui.regular, 27, TEXT);
-        detailCopy = face(Ui.regular, 26, TEXT);
-        meta = face(Ui.medium, 24, TEXT);
-        pageFacts = face(Ui.medium, 24, TEXT);
-        label = face(Ui.medium, 23, INK);
-        key = face(Ui.semibold, 23, Mono.WHITE);
-        badge = face(Ui.semibold, 20, INK);
-        clock = face(Ui.light, 42, INK);
-        status = face(Ui.medium, 22, MUTED);
+        copy = face(Ui.regular, 27, colors.text);
+        detailCopy = face(Ui.regular, 26, colors.text);
+        meta = face(Ui.medium, 24, colors.text);
+        pageFacts = face(Ui.medium, 24, colors.text);
+        label = face(Ui.medium, 23, colors.ink);
+        key = face(Ui.semibold, 23, colors.onSelected);
+        badge = face(Ui.semibold, 20, colors.ink);
+        clock = face(Ui.light, 42, colors.ink);
+        status = face(Ui.medium, 22, colors.muted);
         edge.setStyle(Paint.Style.STROKE);
         edge.setStrokeWidth(1.5f * k);
         mono = new Mono(context, k);
+    }
+
+    void setPalette(LauncherPalette next) {
+        colors = next;
+        mono.setPalette(next);
+        for (Paint p : new Paint[]{detailTitle,title,label,badge,clock}) p.setColor(next.ink);
+        for (Paint p : new Paint[]{copy,detailCopy,meta,pageFacts}) p.setColor(next.text);
+        category.setColor(next.muted);
+        status.setColor(next.muted);
+        key.setColor(next.onSelected);
     }
 
     private TextPaint face(android.graphics.Typeface font, float size, int color) {
@@ -67,7 +77,7 @@ final class Cinema {
         box.set(r);
         box.inset(-5 * k, -5 * k);
         edge.setStrokeWidth(4 * k);
-        edge.setColor(Ui.alpha(INK, focus));
+        edge.setColor(Ui.alpha(colors.ink, focus));
         c.drawRoundRect(box, radius + 5 * k, radius + 5 * k, edge);
     }
 
@@ -209,7 +219,7 @@ final class Cinema {
         }
     }
 
-    void details(Canvas c, boolean focus) {
+    void details(Canvas c, boolean focus, boolean trailerFocus, boolean loading, boolean rowHint) {
         if (heading.isEmpty()) return;
         if (empty) {
             float y = 460*k;
@@ -239,35 +249,59 @@ final class Cinema {
                 badge.setColor(0xFFFFFFFF);
             } else {
                 edge.setStrokeWidth(1.5f * k);
-                edge.setColor(0x76000000);
+                edge.setColor(colors.edge);
                 c.drawRoundRect(box, 7 * k, 7 * k, edge);
             }
             c.drawText(score, scoreLeft + 11 * k, y - k, badge);
-            badge.setColor(INK);
+            badge.setColor(colors.ink);
         }
         for (int i = 0; i < body.size(); i++) c.drawText(body.get(i), x, y + (53 + i * 37) * k, copy);
         if (lastSize > 1) {
             float end = 1840*k - positionWidth, cy = 1020*k;
-            badge.setColor(MUTED);
+            badge.setColor(colors.muted);
             c.drawText(positionText, end, cy + Ui.halfCap(badge), badge);
-            badge.setColor(INK);
+            badge.setColor(colors.ink);
             float left = end - 164*k;
-            paint.setColor(0xffdedede);
+            paint.setColor(colors.surface);
             c.drawRoundRect(left,cy-2*k,left+140*k,cy+2*k,2*k,2*k,paint);
-            paint.setColor(INK);
+            paint.setColor(colors.ink);
             c.drawRoundRect(left,cy-2*k,left+140*k*(lastPosition+1)/lastSize,cy+2*k,2*k,2*k,paint);
         }
         if (!focus) return;
         float cy = actionY;
-        paint.setColor(INK);
+        boolean trailer = hasTrailerAction(bound);
+        int inactive = colors.surface;
+        boolean neutral = trailerFocus || rowHint;
+        paint.setColor(neutral ? inactive : colors.ink);
         c.drawRoundRect(x,cy-31*k,x+actionWidth+111*k,cy+31*k,31*k,31*k,paint);
-        badge.setColor(Mono.WHITE);
+        badge.setColor(neutral ? colors.ink : colors.onSelected);
         c.drawText("OK",x+24*k,cy+7*k,badge);
-        paint.setColor(0x66ffffff);
+        paint.setColor(Ui.alpha(neutral ? colors.ink : colors.onSelected,.35f));
         c.drawRect(x+68*k,cy-12*k,x+70*k,cy+12*k,paint);
+        key.setColor(neutral ? colors.ink : colors.onSelected);
         c.drawText(action,x+87*k,cy+8*k,key);
-        badge.setColor(INK);
-        if (!holdAction.isEmpty()) c.drawText(holdAction,x+actionWidth+144*k,cy+8*k,status);
+        if (trailer) {
+            float left = x+actionWidth+129*k;
+            String text = loading ? (pt ? "Carregando…" : "Loading…") : (pt ? "Ver trailer" : "Watch trailer");
+            int fg = trailerFocus ? colors.onSelected : colors.ink;
+            paint.setColor(trailerFocus ? colors.ink : inactive);
+            c.drawRoundRect(left,cy-31*k,left+key.measureText(text)+111*k,cy+31*k,31*k,31*k,paint);
+            badge.setColor(fg);
+            key.setColor(fg);
+            c.drawText(trailerFocus ? "OK" : "↑",left+(trailerFocus ? 20 : 27)*k,cy+7*k,badge);
+            Symbols.draw(context,c,"play",left+66*k,cy,22*k,fg);
+            c.drawText(text,left+87*k,cy+8*k,key);
+        }
+        key.setColor(colors.onSelected);
+        badge.setColor(colors.ink);
+        if (rowHint && trailer) {
+            c.drawText(pt ? "←  →   Navegar pelos títulos" : "←  →   Browse titles",x,cy+68*k,meta);
+        } else if (!holdAction.isEmpty()) c.drawText(holdAction,trailer ? x : x+actionWidth+144*k,
+                cy+(trailer ? 68 : 8)*k,status);
+    }
+
+    static boolean hasTrailerAction(Recs.Pick p) {
+        return p != null && p.id > 0 && !p.sport;
     }
 
     // Full synopsis uses the same photo as the catalogue. Keep its measurements
@@ -326,15 +360,15 @@ final class Cinema {
 
     void page(Canvas c, float a) {
         float x = 80*k, y = pageTop;
-        detailTitle.setColor(Ui.alpha(INK,a));
+        detailTitle.setColor(Ui.alpha(colors.ink,a));
         for (int i=0; i<pageTitle.size(); i++) {
             y += 74*k;
             c.drawText(pageTitle.get(i),x-3*k,y,detailTitle);
         }
         y += 54*k;
-        pageFacts.setColor(Ui.alpha(TEXT,a));
+        pageFacts.setColor(Ui.alpha(colors.text,a));
         c.drawText(pageMeta,x,y,pageFacts);
-        detailCopy.setColor(Ui.alpha(TEXT,a));
+        detailCopy.setColor(Ui.alpha(colors.text,a));
         y += 20*k;
         int end = Math.min(pageText.size(),(pageIndex+1)*pageSize);
         for (int i=pageIndex*pageSize; i<end; i++) {
@@ -343,9 +377,9 @@ final class Cinema {
         }
         if (pageCount > 1) {
             float cx = (Gallery.ART_LEFT+Gallery.RIGHT)*.5f*k;
-            status.setColor(Ui.alpha(MUTED,a));
+            status.setColor(Ui.alpha(colors.muted,a));
             c.drawText(pageHint,cx-status.measureText(pageHint)*.5f,832*k,status);
-            status.setColor(MUTED);
+            status.setColor(colors.muted);
         }
     }
 
@@ -380,7 +414,7 @@ final class Cinema {
         }
         if (names[i] != null && card.left >= 0 && card.right <= 1920 * k) {
             label.setTextSize(captionSize[i]);
-            label.setColor(selected ? INK : MUTED);
+            label.setColor(selected ? colors.ink : colors.muted);
             c.drawText(names[i], card.left, card.bottom + (34 + 6 * f) * k, label);
         }
     }
@@ -406,7 +440,7 @@ final class Cinema {
             Symbols.draw(context, c, symbol, right, cy, 23 * k, status.getColor());
             right -= 30 * k;
         }
-        if (!info.isEmpty() && right - status.measureText(info) > 1110 * k) {
+        if (!info.isEmpty() && right - status.measureText(info) > 1330 * k) {
             c.drawText(info, right - status.measureText(info), cy + Ui.halfCap(status), status);
         }
     }

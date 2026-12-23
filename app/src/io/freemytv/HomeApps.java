@@ -59,7 +59,7 @@ final class HomeApps {
     /** The "HDMI Inputs" button: opens the bottom drawer on the inputs (the home screen handles it). */
     static final int INPUTS = 7;
     /** Personal: the search screen (SearchActivity), always the first round button. */
-    static final int SEARCH = 8;
+    static final int SEARCH = 8, BLUETOOTH = 9;
     /** Image size of each card (16:9; on screen it shows up to ~330 px wide). */
     static final int TILE_W = 384, TILE_H = 216;
 
@@ -267,7 +267,7 @@ final class HomeApps {
 
     static final String TOP_LIVE = "live", TOP_INPUTS = "inputs", TOP_SETTINGS = "settings";
     static final List<String> TOP_DEFAULT = Collections.unmodifiableList(java.util.Arrays.asList(TOP_LIVE, TOP_INPUTS, TOP_SETTINGS));
-    static final int MAX_TOP = TOP_DEFAULT.size() + 1;   // personal: + search
+    static final int MAX_TOP = 5;   // search and four system actions
 
     /** The keys of the top buttons, in order (Settings > Top Buttons; by default Live TV, HDMI Inputs, Settings). */
     static List<String> topButtonKeys() {
@@ -282,7 +282,13 @@ final class HomeApps {
     static List<Item> topButtons() {
         List<Item> items = new ArrayList<>();
         items.add(action(SEARCH, "search", "Buscar", "search"));   // personal
-        for (String key : topButtonKeys()) items.add(topButton(key));
+        if (Prefs.cinema()) {
+            boolean pt = "pt".equals(Ui.language);
+            items.add(action(LIVE_TV, TOP_LIVE, pt ? "TV aberta" : Ui.tr("Live TV"), "tv"));
+            items.add(action(INPUTS, TOP_INPUTS, pt ? "Entradas" : Ui.tr("Inputs"), "hdmi"));
+            items.add(action(BLUETOOTH, "bluetooth", Ui.tr("Devices"), "bluetooth"));
+            items.add(topButton(TOP_SETTINGS));
+        } else for (String key : topButtonKeys()) items.add(topButton(key));
         return items;
     }
 
@@ -538,6 +544,14 @@ final class HomeApps {
     }
 
     /** Installed, enabled TV apps that are not on the home screen (the TV's Settings is among them), plus our own. */
+    // Keep the chosen order, then append other installed apps once. System actions live in the header.
+    static void appendApps(List<Item> ordered, List<Item> remaining) {
+        Set<String> seen = new HashSet<>();
+        for (Item it : ordered) seen.add(it.pkg);
+        for (Item it : remaining)
+            if (it.kind == APP && it.pkg != null && seen.add(it.pkg)) ordered.add(it);
+    }
+
     static List<Item> others(Context c) {
         PackageManager pm = c.getPackageManager();
         Set<String> skip = new HashSet<>();

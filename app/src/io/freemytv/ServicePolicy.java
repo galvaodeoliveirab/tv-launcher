@@ -19,6 +19,20 @@ final class ServicePolicy {
         return savedAt > 0 && now >= savedAt && now - savedAt < lifetime;
     }
 
+    static boolean liveScore(long now, long checked, String state, String status) {
+        return fresh(now, checked, 120_000L) && !"post".equals(state)
+                && ("in".equals(state) || status.contains("HALFTIME"));
+    }
+
+    static boolean nearGame(long now, long start) {
+        return start - 5 * 60_000L <= now && now < start + 4 * 3600_000L;
+    }
+
+    static long offerLifetime(boolean priced, boolean empty) {
+        if (empty) return 6 * 3600_000L;
+        return (priced ? 1 : 7) * 24 * 3600_000L;
+    }
+
     static long retryDelay(String seconds, long fallback) {
         try {
             long delay = Long.parseLong(seconds == null ? "" : seconds.trim());

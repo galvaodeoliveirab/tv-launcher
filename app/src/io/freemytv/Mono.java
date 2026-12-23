@@ -15,11 +15,9 @@ final class Mono {
     private static final float CLOCK_BASE = 470, WEATHER_Y = 548, WEATHER_SYMBOL = 32;
     private final String shortcuts = "pt".equals(Ui.language) ? "Central de controle" : "Control center";
     private final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Shader sheen, glow, rim;
+    private final Shader glow;
     private final boolean pt = "pt".equals(Ui.language);
-    private final String explore = pt ? "Explorar" : "Explore";
-    private final String controls = pt ? "Apps e entradas" : "Apps and inputs";
-    private final String home = pt ? "Início" : "Home";
+    private final String controls = pt ? "Aplicativos" : "Apps";
     private String weather = "", forecast = "", symbol, day = "", lastDate;
     private float weatherStart, weatherIcon, temperatureWidth;
     private HomeData.Weather lastWeather;
@@ -29,11 +27,6 @@ final class Mono {
         this.context = context;
         this.k = k;
         Shader.TileMode clamp = Shader.TileMode.CLAMP;
-        sheen = new LinearGradient(-48,-63,-28,64,
-                new int[]{0x42ffffff,0x1effffff,0x09ffffff,0x19ffffff},
-                new float[]{0,.21f,.74f,1},clamp);
-        rim = new LinearGradient(-40,-68,32,69,new int[]{0xc9ffffff,0x3fffffff,0x20ffffff,0x86ffffff},
-                new float[]{0,.23f,.70f,1},clamp);
         glow = new RadialGradient(0,0,1,new int[]{0x56000000,0x22000000,0x00000000},
                 new float[]{0,.49f,1},clamp);
         clock = Ui.numbers(Ui.displayBold, 218, INK);
@@ -118,7 +111,7 @@ final class Mono {
     boolean ambient(Canvas c, String time, String dateText, HomeData.Weather wx, String sleep, String playing) {
         c.save();
         c.scale(k,k);
-        direction(c,explore,76,true);
+
         if (lastDate != dateText) {
             lastDate = dateText;
             day = dateText.isEmpty() ? "" : dateText.substring(0,1).toUpperCase(Ui.locale()) + dateText.substring(1);
@@ -140,10 +133,17 @@ final class Mono {
         return moving;
     }
 
-    void hint(Canvas c, boolean browsing) {
+    private LauncherPalette colors = LauncherPalette.LIGHT;
+
+    void setPalette(LauncherPalette palette) {
+        colors = palette;
+        cue.setColor(palette.dark ? palette.text : 0xff353535);
+    }
+
+    void appsHint(Canvas c) {
         c.save();
         c.scale(k,k);
-        direction(c,browsing ? home : controls,browsing ? 1020 : 1004,false);
+        direction(c,controls,1008,false);
         c.restore();
     }
 
@@ -188,38 +188,20 @@ final class Mono {
     }
 
     void tile(Canvas c, RectF cell, float focus, float radius) {
-        float cx=cell.centerX(), cy=cell.centerY();
-        ink.setColor(INK);
+        ink.setColor(colors.tile);
         c.drawRoundRect(cell,radius,radius,ink);
-        float rx=cell.width()/2, ry=cell.height()/2;
-        c.save();
-        c.translate(cx,cy);
-        c.scale(rx/112,ry/63);
-        float rr=radius*112/rx;
-        ink.setShader(sheen);
-        ink.setAlpha(255);
-        c.drawRoundRect(-112,-63,112,63,rr,rr,ink);
-        ink.setShader(null);
-        if (focus>0) {
-            ink.setColor(Ui.alpha(0xfaffffff,focus));
-            c.drawRoundRect(-112,-63,112,63,rr,rr,ink);
-        }
-        pen.setShader(rim);
-        pen.setAlpha(255);
-        pen.setStrokeWidth(1.8f);
-        c.drawRoundRect(-111,-62,111,62,rr-1,rr-1,pen);
-        pen.setShader(null);
         if (focus > 0) {
-            pen.setStrokeWidth(1.4f);
-            pen.setColor(Ui.alpha(0x38000000,focus));
-            c.drawRoundRect(-111.3f,-62.3f,111.3f,62.3f,rr,rr,pen);
+            ink.setColor(Ui.alpha(colors.selected,focus));
+            c.drawRoundRect(cell,radius,radius,ink);
         }
-        c.restore();
+        pen.setColor(colors.edge);
+        pen.setStrokeWidth(1.5f*k);
+        c.drawRoundRect(cell,radius,radius,pen);
     }
 
     /** One rendering path for every tile, even while an app is installing or has no usable banner. */
     void mark(Canvas c, HomeApps.Item item, RectF box, float focus) {
-        boolean bright = focus>.46f;
+        boolean bright = colors.dark ? focus>=.5f : focus<.5f;
         Bitmap logo=item.mark;
         if (logo!=null) {
             float lw=logo.getWidth(),lh=logo.getHeight();

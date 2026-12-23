@@ -23,7 +23,7 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** A silent antenna guide. Only an explicit watch action starts a hardware session. */
+/** One tuner surface shared by the guide and full screen. */
 public final class AirActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService reader = Executors.newSingleThreadExecutor();
@@ -32,7 +32,10 @@ public final class AirActivity extends Activity {
     private FrameLayout root;
     private AirPanel panel;
     private TvView player;
-    private boolean active, confirming;
+    private boolean active, confirming, full, pending;
+    private long requested = -1, focusedAt;
+    String previewError;
+    static final int LEFT = 908, TOP = 158, WIDTH = 928, HEIGHT = 522;
     private int generation;
     private long lastStep;
     AirLineup channels;
@@ -49,6 +52,9 @@ public final class AirActivity extends Activity {
         root.setBackgroundColor(0xff000000);
         panel = new AirPanel(this);
         root.addView(panel, -1, -1);
+        root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+            if (player != null && (r-l != or-ol || b-t != ob-ot)) resize();
+        });
         setContentView(root);
     }
 
@@ -68,6 +74,7 @@ public final class AirActivity extends Activity {
                 ready = true;
                 panel.invalidate();
                 if (stations.isEmpty()) return;
+                watch(false);
                 refresh.run();
                 reader.execute(() -> {
                     for (AirLineup.Channel station : stations) {
@@ -103,7 +110,7 @@ public final class AirActivity extends Activity {
     }
 
     AirLineup.Channel selected() { return channels == null ? null : channels.selected(); }
-    boolean playing() { return player != null; }
+    boolean playing() { return full; }
 
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
@@ -138,7 +145,7 @@ public final class AirActivity extends Activity {
         String number = digits;
         digits = "";
         if (!channels.jump(number)) tell("Canal " + number + " não encontrado");
-        else if (playing()) watch(false);
+        else watch(false);
         panel.invalidate();
     };
 
@@ -156,44 +163,100 @@ public final class AirActivity extends Activity {
         panel.invalidate();
     }
 
+    private void resize() {
+        if (player == null) return;
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1,-1);
+        if (!full) {
+            int w = root.getWidth(), h = root.getHeight();
+            float k = Math.min(w/1920f,h/1080f);
+            lp.width = Math.max(1,Math.round(WIDTH*k));
+            lp.height = Math.max(1,Math.round(HEIGHT*k));
+            lp.leftMargin = Math.round((w-1920*k)/2+LEFT*k);
+            lp.topMargin = Math.round((h-1080*k)/2+TOP*k);
+            lp.gravity = android.view.Gravity.TOP | android.view.Gravity.LEFT;
+        }
+        player.setLayoutParams(lp);
+    }
+
+    private void volume() {
+        if (player != null) player.setStreamVolume(full && video ? 1f : 0f);
+    }
+
+    private void remember() {
+        if (full && video) prefs.edit().putString("last", selected().key()).apply();
+    }
+
+    private void expand(boolean value) {
+        full = value;
+        if (full) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        resize();
+        if (player == null) { watch(false); return; }
+        if (full && pending) {
+            ui.removeCallbacks(tune);
+            tune();
+            if (player == null) return;
+        }
+        volume();
+        remember();
+        AppLog.w("air: resize full=" + full + " ready=" + video);
+        showInfo();
+        if (!full) refresh.run();
+    }
+
     private void watch(boolean scrolling) {
         if (selected() == null || !active) return;
-        if (player == null) {
+        if (player != null && selected().id == requested) return;
+        boolean initial = player == null;
+        if (initial) {
             player = new TvView(this);
             player.setFocusable(false);
-            root.addView(player, 0, new FrameLayout.LayoutParams(-1,-1));
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            resize();
+            root.addView(player, 0);
         }
-        problem = null;
+        focusedAt = android.os.SystemClock.elapsedRealtime();
+        previewError = problem = null;
+        requested = selected().id;
         video = false;
+        volume();
         generation++;
         ui.removeCallbacks(timeout);
         ui.removeCallbacks(tune);
         showInfo();
-        ui.postDelayed(tune, scrolling ? 170 : 0);
+        pending = true;
+        // Coalesce held keys. OK bypasses this wait even if the guide is still settling.
+        ui.postDelayed(tune, initial ? 0 : scrolling ? 190 : full ? 0 : 135);
     }
 
     private void tune() {
-        if (!playing() || !active) return;
+        if (player == null || !active || !pending) return;
+        pending = false;
         final int version = generation;
         final AirLineup.Channel station = selected();
+        final long start = android.os.SystemClock.elapsedRealtime();
+        AppLog.w("air: tune waitMs=" + (start-focusedAt) + " full=" + full);
         player.setCallback(new TvView.TvInputCallback() {
-            private boolean valid() { return active && playing() && generation == version; }
+            private boolean valid() { return active && player != null && generation == version; }
 
             @Override public void onVideoAvailable(String inputId) {
                 // A tuner can report the same first frame more than once.
                 if (!valid() || video) return;
                 ui.removeCallbacks(timeout);
                 video = true;
-                prefs.edit().putString("last", station.key()).apply();
+                volume();
+                remember();
+                AppLog.w("air: video tunerMs=" + (android.os.SystemClock.elapsedRealtime()-start));
                 showInfo();
-                ui.removeCallbacks(refresh);
-                ui.postDelayed(refresh, 1800);
+                if (full) {
+                    ui.removeCallbacks(refresh);
+                    ui.postDelayed(refresh, 1800);
+                }
             }
             @Override public void onVideoUnavailable(String inputId, int reason) {
                 if (!valid()) return;
                 if (video) {
                     video = false;
+                    volume();
                     showInfo();
                     ui.postDelayed(timeout, 8500);
                 }
@@ -211,6 +274,7 @@ public final class AirActivity extends Activity {
         ui.postDelayed(timeout, 8500);
         try {
             player.tune(source.input, TvContract.buildChannelUri(station.id));
+            volume();
         } catch (RuntimeException denied) {
             AppLog.w("air: tune " + denied.getClass().getSimpleName());
             failed("Reprodução indisponível");
@@ -225,7 +289,10 @@ public final class AirActivity extends Activity {
         ui.removeCallbacks(enterNumber);
         confirming = false;
         digits = "";
-        video = banner = false;
+        video = banner = pending = full = false;
+        requested = -1;
+        previewError = null;
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         problem = null;
         if (player == null) return;
         TvView previous = player;
@@ -233,14 +300,14 @@ public final class AirActivity extends Activity {
         previous.setCallback(null);
         try { previous.reset(); } catch (RuntimeException ignored) {}
         root.removeView(previous);
-        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         panel.invalidate();
-        if (active) refresh.run();
     }
 
     private void failed(String reason) {
+        boolean wasFull = full;
         stopVideo();
-        problem = reason;
+        if (wasFull) problem = reason;
+        previewError = reason;
         AppLog.w("air: " + reason);
         panel.invalidate();
     }
@@ -265,7 +332,7 @@ public final class AirActivity extends Activity {
             ui.removeCallbacks(enterNumber);
             digits = "";
         } else if (problem != null) problem = null;
-        else if (playing()) stopVideo();
+        else if (playing()) expand(false);
         else { finish(); return; }
         panel.invalidate();
     }
@@ -273,6 +340,7 @@ public final class AirActivity extends Activity {
     private void star() {
         boolean removing = channels.favorite(selected());
         channels.toggleStar();
+        watch(false);
         prefs.edit().putStringSet("favorites", new HashSet<>(channels.stars)).apply();
         tell(removing ? "Removido dos favoritos" : "Adicionado aos favoritos");
     }
@@ -296,8 +364,8 @@ public final class AirActivity extends Activity {
                 boolean hold = event.getEventTime()-event.getDownTime() >= 600;
                 if (hold || problem != null || selected() == null) systemPlayer();
                 else if (!digits.isEmpty()) { ui.removeCallbacks(enterNumber); enterNumber.run(); }
-                else if (playing()) stopVideo();
-                else watch(false);
+                else if (playing()) expand(false);
+                else expand(true);
             }
             return true;
         }
@@ -327,7 +395,7 @@ public final class AirActivity extends Activity {
                 digits = "";
                 if (channels.visible.size() > 1) {
                     channels.move(previous ? -1 : 1);
-                    if (playing()) watch(!first);
+                    watch(!first);
                     panel.invalidate();
                 }
             }
@@ -337,12 +405,13 @@ public final class AirActivity extends Activity {
                 || key == KeyEvent.KEYCODE_INFO || key == KeyEvent.KEYCODE_GUIDE) {
             if (!down || !first) return true;
             if (playing()) {
-                if (key == KeyEvent.KEYCODE_GUIDE) stopVideo();
+                if (key == KeyEvent.KEYCODE_GUIDE) expand(false);
                 else showInfo();
             } else if (key == KeyEvent.KEYCODE_DPAD_RIGHT) star();
             else if (key == KeyEvent.KEYCODE_DPAD_LEFT) {
                 boolean wasFiltered = channels.filtered;
                 channels.rebuild(!wasFiltered, selected().key());
+                watch(false);
                 if (!wasFiltered && !channels.filtered) tell("Use a seta para a direita para adicionar um favorito");
                 panel.invalidate();
             }

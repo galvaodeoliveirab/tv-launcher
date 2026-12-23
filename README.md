@@ -2,7 +2,7 @@
 
 <img src="docs/assets/icon-512.png" width="96" alt="">
 
-# TV Launcher 1.4.5
+# TV Launcher 1.4.7
 
 **Launcher para Google TV, adaptado para uma TCL com antena digital.**
 

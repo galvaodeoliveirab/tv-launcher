@@ -33,9 +33,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 /**
- * Fonts and text for the home screen, the screensaver and the settings. Font: Inter (variable, assets/fonts, SIL OFL),
- * with the "display" optical size for large text and the "text" size for small text; without it, the system font at a
- * similar weight.
+ * Manrope for the launcher, screensaver and settings. Fall back to Inter at its
+ * display or text optical size, then to the system typeface.
  */
 final class Ui {
     private Ui() {}
@@ -85,8 +84,15 @@ final class Ui {
         semibold = font(a, 14, 600);
     }
 
-    /** Inter at an optical size (14 = text, 32 = display) and weight; the system font if the file is missing. */
+    /** Only Inter has an optical size axis. */
     private static Typeface font(AssetManager a, int opticalSize, int weight) {
+        try {
+            Typeface face = new Typeface.Builder(a, "fonts/Manrope.ttf")
+                    .setFontVariationSettings("'wght' " + weight).build();
+            if (face != null) return face;
+        } catch (RuntimeException ignored) {
+            // Some vendor font engines reject variable fonts.
+        }
         if (has(a, FONT)) {
             try {
                 Typeface t = new Typeface.Builder(a, FONT)

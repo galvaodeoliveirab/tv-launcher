@@ -196,6 +196,21 @@ final class Discovery {
             items.sort((a,b) -> Double.compare(b.popularity, a.popularity));
     }
 
+    // A selective filter can reject an entire page. Bound the work per press, especially for IMDb filters.
+    Page nextMatches(BooleanSupplier current) throws Exception {
+        Page result = next(current);
+        for (int i = 1; i < 3 && result.more && result.results.isEmpty() && current.getAsBoolean(); i++) {
+            Page part = next(current);
+            result.results.addAll(part.results);
+            result.checked += part.checked;
+            result.unknown += part.unknown;
+            result.errors += part.errors;
+            result.indexed |= part.indexed;
+            result.more = part.more;
+        }
+        return result;
+    }
+
     Page next(BooleanSupplier current) throws Exception {
         Page chunk = new Page();
         if (!current.getAsBoolean()) return chunk;

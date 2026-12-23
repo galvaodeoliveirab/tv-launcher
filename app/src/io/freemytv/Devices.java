@@ -10,6 +10,8 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -41,6 +43,13 @@ final class Devices {
             this.battery = battery;
             this.state = state;
         }
+
+        String status() {
+            if (state == CONNECTING) return Ui.tr("Connecting…");
+            if (state == DISCONNECTING) return Ui.tr("Disconnecting…");
+            if (!connected) return Ui.tr("Not connected");
+            return battery >= 0 ? Ui.trf("Connected · {n}%", "n", battery) : Ui.tr("Connected");
+        }
     }
 
     interface Listener { void onDevices(); }
@@ -55,6 +64,7 @@ final class Devices {
     /** Bluetooth off, no ADB, or not Android 13+: the card says so instead of listing. */
     private static volatile String problem = "";
     private static final Map<String, Integer> pending = new HashMap<>();   // address -> CONNECTING / DISCONNECTING
+    private static final Set<Listener> waiting = new LinkedHashSet<>();
     private static boolean refreshing;
     private static long refreshedAt;
 
@@ -73,7 +83,12 @@ final class Devices {
         }
         Context app = c.getApplicationContext();
         synchronized (pending) {
-            if (refreshing || SystemClock.elapsedRealtime() - refreshedAt < minAgeMs) return;
+            if (refreshing) {
+                if (l != null) waiting.add(l);
+                return;
+            }
+            if (SystemClock.elapsedRealtime() - refreshedAt < minAgeMs) return;
+            if (l != null) waiting.add(l);
             refreshing = true;
         }
         WORKER.execute(() -> {
@@ -86,19 +101,20 @@ final class Devices {
                 synchronized (pending) {
                     refreshing = false;
                     refreshedAt = SystemClock.elapsedRealtime();
+                    for (Listener listener : waiting) notify(listener);
+                    waiting.clear();
                 }
-                notify(l);
             }
         });
     }
 
     /** OK on a device: connects it if it's off, disconnects it if it's on; the card shows the step until it lands. */
     static void toggle(Context c, Device d, Listener l) {
-        if (!supported() || !MAC.matcher(d.address).matches()) return;
+        if (!supported() || d.state != IDLE || "remote".equals(d.symbol) || !MAC.matcher(d.address).matches()) return;
         Context app = c.getApplicationContext();
         boolean connect = !d.connected;
         synchronized (pending) {
-            if (pending.containsKey(d.address)) return;
+            if (pending.containsKey(d.address) || find(d.address) != d) return;
             pending.put(d.address, connect ? CONNECTING : DISCONNECTING);
         }
         mark();
@@ -110,6 +126,7 @@ final class Devices {
                     problem = Ui.tr("Bluetooth isn't available");
                     return;
                 }
+                if (!answer.trim().endsWith("R\t0")) return;
                 long until = SystemClock.elapsedRealtime() + SETTLE_MS;
                 while (SystemClock.elapsedRealtime() < until) {
                     SystemClock.sleep(1000);
@@ -141,8 +158,9 @@ final class Devices {
             if (f.length >= 2 && f[0].equals("E")) error = f[1];
             if (f.length < 6 || !f[0].equals("D") || !MAC.matcher(f[1]).matches()) continue;
             int cls = parse(f[2], 0);
-            if (isRemote(cls, f[5])) continue;   // disconnecting the remote would leave you without one
-            next.add(new Device(f[1], f[5], symbol(cls), f[3].equals("1"), parse(f[4], -1), IDLE));
+            if (isRemote(cls, f[5])) continue;
+            Device device = new Device(f[1], f[5], symbol(cls), f[3].equals("1"), parse(f[4], -1), IDLE);
+            next.add(device);
         }
         // Connected first, then by name; the order stays put while you move along the card.
         Collections.sort(next, (a, b) -> a.connected != b.connected ? (a.connected ? -1 : 1) : a.name.compareToIgnoreCase(b.name));
