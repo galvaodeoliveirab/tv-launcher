@@ -1,18 +1,34 @@
-<div align="center">
+![TV Launcher: filmes, séries, esportes e seus apps em uma só tela](docs/capa.png)
 
-<img src="docs/assets/icon-512.png" width="96" alt="">
+# TV Launcher
 
-# TV Launcher 1.4.7
+Tela inicial para Google TV, adaptada para uma TCL com antena digital. Reúne seus aplicativos, sugestões do que assistir, esportes e TV aberta. Versão atual: **1.4.7**.
 
-**Launcher para Google TV, adaptado para uma TCL com antena digital.**
+## Recursos
 
-</div>
+- **Início**: um filme em destaque, seus aplicativos favoritos, relógio e clima
+- **Filmes e Séries**: sinopse, nota e o serviço onde cada título está
+- **Locadora**: títulos para alugar ou comprar
+- **Esportes**: próximos jogos, com horário e onde assistir
+- **Minha Lista**: o que você guardou para ver depois
+- **Busca**: por voz ou texto, com filtros de data, elenco, direção, gênero e nota
+- **TV ao vivo**: guia dos canais da antena, com favoritos
+- **Temas claro e escuro**
+
+Trailers, notas e ofertas dependem dos serviços configurados.
+
+![Telas de Filmes, Séries, Locadora e Esportes](docs/telas.png)
 
 ## Como navegar
 
-- **Início** reúne o relógio, a data, o clima e os aplicativos em uma tela clara.
-- **Seta para cima** abre Explorar. A busca aceita voz, títulos, intervalos de datas, nomes do elenco, direção, gêneros e notas. A disponibilidade de trailers, notas e ofertas depende dos serviços configurados.
-- **Seta para baixo** abre a Central de controle. Em Entradas, escolha **TV ao vivo** para consultar os canais já sintonizados em uma TCL compatível.
+| Controle | No Início |
+| --- | --- |
+| ← e → | Percorrer os aplicativos |
+| ↓ | Abrir todos os aplicativos |
+| ↑ | Ir para o menu do topo |
+| OK | Abrir |
+
+No menu do topo ficam as abas, a busca e, à direita, os botões de TV ao vivo, entradas HDMI, Bluetooth e ajustes.
 
 ## TV ao vivo
 
@@ -46,3 +62,5 @@ O código oficial está na branch [main](https://github.com/galvaodeoliveirab/tv
 ## Créditos
 
 Baseado no **[Free My TV](https://github.com/simbasjungles/free-my-tv)**, de [simbasjungles](https://github.com/simbasjungles) e colaboradores, sob a licença MIT (veja [LICENSE](LICENSE)).
+
+Informações e imagens de filmes e séries: [TMDB](https://www.themoviedb.org). Este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB. Marcas, logotipos e imagens pertencem aos respectivos donos.
